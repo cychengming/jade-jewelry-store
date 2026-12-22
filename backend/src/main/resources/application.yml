@@ -1,0 +1,39 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: jade-store-backend
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/jade_store}
+    username: ${DATABASE_USER:jade_user}
+    password: ${DATABASE_PASSWORD:jade_dev_password}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+app:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
+  security:
+    session-secret: ${ADMIN_SESSION_SECRET:yuexi-local-dev-session-secret-change-in-prod}
+    cookie-secure: ${COOKIE_SECURE:false}
+    session-ttl-hours: 8
+    bootstrap-admin-email: ${ADMIN_BOOTSTRAP_EMAIL:curator@yuexiatelier.com}
+    bootstrap-admin-password: ${ADMIN_BOOTSTRAP_PASSWORD:YuexiJade2026!}
+  media:
+    provider: ${MEDIA_PROVIDER:cloudflare}
+    r2-public-base-url: ${CF_R2_PUBLIC_BASE_URL:https://media.yuexiatelier.com}
+    stream-customer-subdomain: ${CF_STREAM_SUBDOMAIN:https://customer-demo.cloudflarestream.com}
+  payments:
+    provider: ${PAYMENT_PROVIDER:airwallex}
