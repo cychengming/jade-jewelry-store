@@ -1,0 +1,43 @@
+# Dependencies & Build Outputs (Frontend)
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/.next-verify/
+frontend/out/
+frontend/build/
+frontend/coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Backend (Java / Spring Boot / Maven / Gradle)
+backend/target/
+backend/build/
+backend/.gradle/
+*.jar
+*.war
+*.class
+
+# Environment & Secrets (never commit real secrets)
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Logs & Temp
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json

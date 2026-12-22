@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-serif: var(--font-cormorant), var(--font-noto-serif-sc), Georgia, "Songti SC", serif;
+  --font-sans: var(--font-jakarta), var(--font-noto-sans-sc), -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --color-jade-950: #0a221b;
+  --color-jade-900: #11382c;
+  --color-jade-800: #184b3b;
+  --color-jade-700: #21634e;
+  --color-jade-600: #2c7d63;
+  --color-jade-100: #e7f1ec;
+  --color-jade-50: #f3f8f5;
+
+  --color-alabaster: #faf8f4;
+  --color-parchment: #f3efe7;
+  --color-stone-warm: #e6dfd3;
+  --color-ink: #1b1d1c;
+  --color-ink-muted: #5a5e5b;
+
+  --color-gold-600: #9a7840;
+  --color-gold-500: #b69358;
+  --color-gold-200: #e8dcc2;
+  --color-gold-50: #fbf8f1;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--color-alabaster);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+@keyframes kenburns {
+  0% {
+    transform: scale(1) translate(0%, 0%);
+  }
+  50% {
+    transform: scale(1.12) translate(-2%, -1.5%);
+  }
+  100% {
+    transform: scale(1.04) translate(1.5%, 1%);
+  }
+}
+
+.animate-kenburns {
+  animation: kenburns 16s ease-in-out infinite alternate;
+}
+
+.animate-kenburns-paused {
+  animation: kenburns 16s ease-in-out infinite alternate;
+  animation-play-state: paused;
+}
+
+/* Subtle sheen shimmer for jade video preview */
+@keyframes jadeSheen {
+  0% {
+    transform: translateX(-120%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+  }
+}
+
+.animate-jade-sheen {
+  animation: jadeSheen 4.5s ease-in-out infinite;
+}
