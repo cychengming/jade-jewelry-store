@@ -373,7 +373,7 @@ function AdminProductsInner() {
 
   const validationReport = editing ? validateProductBilingual(editing) : null;
 
-  const persistProduct = (forcedStatus?: ProductStatus) => {
+  const persistProduct = async (forcedStatus?: ProductStatus) => {
     if (!editing) return;
     const candidate: Product = forcedStatus
       ? { ...editing, status: forcedStatus }
@@ -396,20 +396,29 @@ function AdminProductsInner() {
         .replace(/(^-|-$)/g, "") ||
       `piece-${Date.now()}`;
 
-    saveProduct({ ...candidate, slug: cleanSlug }, isNew);
-    setPublishError([]);
-    setSavedToast(
-      candidate.status === "DRAFT"
-        ? `Saved "${candidate.titleEn || candidate.titleZh || cleanSlug}" as DRAFT (hidden from storefront).`
-        : `Saved "${candidate.titleEn || cleanSlug}" — now live on both EN & 中文 storefronts!`
-    );
-    closeEditor();
-    setTimeout(() => setSavedToast(""), 4500);
+    try {
+      await saveProduct({ ...candidate, slug: cleanSlug }, isNew);
+      setPublishError([]);
+      setSavedToast(
+        candidate.status === "DRAFT"
+          ? `Saved "${candidate.titleEn || candidate.titleZh || cleanSlug}" as DRAFT in PostgreSQL (hidden from storefront).`
+          : `Saved "${candidate.titleEn || cleanSlug}" to PostgreSQL — now live on both EN & 中文 storefronts!`
+      );
+      closeEditor();
+      setTimeout(() => setSavedToast(""), 4500);
+    } catch (err) {
+      setPublishError([
+        err instanceof Error
+          ? err.message
+          : "Failed to save product to PostgreSQL.",
+      ]);
+      setEditorTab("edit");
+    }
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    persistProduct();
+    void persistProduct();
   };
 
   return (

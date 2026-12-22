@@ -57,6 +57,8 @@ export function InventoryModal({
   );
   const [reason, setReason] = useState(ADJUSTMENT_REASONS[0]);
   const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
 
   const productLogs = auditLogs
     .filter((l) => l.entityId === product.slug && l.action === "INVENTORY_ADJUSTED")
@@ -95,22 +97,32 @@ export function InventoryModal({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    adjustInventory({
-      productId: product.id,
-      updates: rows.map((r) => ({
-        variantId: r.variantId,
-        stockQty: r.stockQty,
-        reservedQty: r.reservedQty,
-      })),
-      reason,
-      note: note.trim() || undefined,
-    });
-    onSaved(
-      `Inventory updated for "${product.titleEn}" (${reason}) — synced to storefront & audit log.`
-    );
-    onClose();
+    setSaving(true);
+    setErrorMsg("");
+    try {
+      await adjustInventory({
+        productId: product.id,
+        updates: rows.map((r) => ({
+          variantId: r.variantId,
+          stockQty: r.stockQty,
+          reservedQty: r.reservedQty,
+        })),
+        reason,
+        note: note.trim() || undefined,
+      });
+      onSaved(
+        `Inventory updated in PostgreSQL for "${product.titleEn}" (${reason}) — synced to storefront & audit log.`
+      );
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to update inventory."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const totalOnHand = rows.reduce((s, r) => s + r.stockQty, 0);
@@ -419,12 +431,18 @@ export function InventoryModal({
               </ul>
             </div>
           )}
+          {errorMsg && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+              {errorMsg}
+            </div>
+          )}
         </div>
 
         {/* Footer */}
         <div className="flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >

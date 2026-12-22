@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { Suspense } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ShoppingBag,
   MessageCircle,
@@ -10,6 +11,79 @@ import {
 } from "lucide-react";
 import { useStore } from "@/context/StoreContext";
 import { t } from "@/lib/i18n";
+
+function HeaderCenterNav() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { locale } = useStore();
+  const copy = t(locale);
+
+  const isHome = pathname === "/";
+  const isUniqueView = isHome && searchParams.get("type") === "unique";
+  const isCollectionView = isHome && !isUniqueView;
+  const isOrderLookup = pathname?.startsWith("/orders/lookup");
+
+  const handleCatalogNav = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    targetType: "all" | "unique"
+  ) => {
+    if (!isHome) return; // Let <Link> navigate smoothly to /#collection or /?type=unique#collection
+    e.preventDefault();
+    const nextUrl =
+      targetType === "unique" ? "/?type=unique#collection" : "/#collection";
+    router.replace(nextUrl, { scroll: false });
+    const el = document.getElementById("collection");
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      // Only scroll if user is above or well below the collection section
+      if (rect.top > 180 || rect.top < -240) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+  };
+
+  return (
+    <nav className="hidden items-center gap-8 text-sm font-medium text-ink/80 md:flex">
+      <Link
+        href="/#collection"
+        onClick={(e) => handleCatalogNav(e, "all")}
+        className={`relative py-1 transition-colors hover:text-jade-900 ${
+          isCollectionView ? "font-semibold text-jade-950" : ""
+        }`}
+      >
+        {copy.navCollection}
+        {isCollectionView && (
+          <span className="absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-jade-900" />
+        )}
+      </Link>
+      <Link
+        href="/?type=unique#collection"
+        onClick={(e) => handleCatalogNav(e, "unique")}
+        className={`relative py-1 transition-colors hover:text-jade-900 ${
+          isUniqueView ? "font-semibold text-jade-950" : ""
+        }`}
+      >
+        {copy.navUnique}
+        {isUniqueView && (
+          <span className="absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-jade-900" />
+        )}
+      </Link>
+      <Link
+        href="/orders/lookup"
+        className={`relative flex items-center gap-1.5 py-1 transition-colors hover:text-jade-900 ${
+          isOrderLookup ? "font-semibold text-jade-950" : ""
+        }`}
+      >
+        <PackageSearch className="h-4 w-4 text-jade-700" />
+        <span>{copy.navOrderLookup}</span>
+        {isOrderLookup && (
+          <span className="absolute inset-x-0 -bottom-0.5 h-0.5 rounded-full bg-jade-900" />
+        )}
+      </Link>
+    </nav>
+  );
+}
 
 export function StoreHeader() {
   const { locale, setLocale, cart, setCartOpen, openWechatModal } = useStore();
@@ -59,27 +133,17 @@ export function StoreHeader() {
         </Link>
 
         {/* Center Nav */}
-        <nav className="hidden items-center gap-8 text-sm font-medium text-ink/80 md:flex">
-          <Link
-            href="/#collection"
-            className="hover:text-jade-800 transition-colors"
-          >
-            {copy.navCollection}
-          </Link>
-          <Link
-            href="/?type=unique#collection"
-            className="hover:text-jade-800 transition-colors"
-          >
-            {copy.navUnique}
-          </Link>
-          <Link
-            href="/orders/lookup"
-            className="flex items-center gap-1.5 hover:text-jade-800 transition-colors"
-          >
-            <PackageSearch className="h-4 w-4 text-jade-700" />
-            <span>{copy.navOrderLookup}</span>
-          </Link>
-        </nav>
+        <Suspense
+          fallback={
+            <nav className="hidden items-center gap-8 text-sm font-medium text-ink/80 md:flex">
+              <span>{copy.navCollection}</span>
+              <span>{copy.navUnique}</span>
+              <span>{copy.navOrderLookup}</span>
+            </nav>
+          }
+        >
+          <HeaderCenterNav />
+        </Suspense>
 
         {/* Right Actions */}
         <div className="flex items-center gap-2 sm:gap-3">

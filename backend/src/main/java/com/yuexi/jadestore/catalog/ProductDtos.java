@@ -109,6 +109,28 @@ public final class ProductDtos {
             int stockQty
     ) {}
 
+    public record AdminMediaInput(
+            @NotBlank @Pattern(regexp = "^(IMAGE|VIDEO)$") String mediaType,
+            @Size(max = 128) String providerId,
+            @NotBlank String playbackUrl,
+            @NotBlank String thumbnailUrl,
+            @Size(max = 32) String status,
+            Integer durationSeconds,
+            @Size(max = 255) String captionEn,
+            @Size(max = 255) String captionZh,
+            Integer sortOrder
+    ) {}
+
+    public record AdminCertificateInput(
+            @NotBlank @Size(max = 80) String certNumber,
+            @Size(max = 160) String issuerNameEn,
+            @Size(max = 160) String issuerNameZh,
+            LocalDate issuedDate,
+            @NotBlank String imageUrl,
+            @Size(max = 400) String verifiedNoteEn,
+            @Size(max = 400) String verifiedNoteZh
+    ) {}
+
     public record AdminProductUpsertRequest(
             @Size(max = 140)
             @Pattern(regexp = "^$|^[a-z0-9-]+$", message = "Slug must be lowercase letters, digits, and hyphens.")
@@ -163,8 +185,38 @@ public final class ProductDtos {
 
             @NotEmpty
             @Valid
-            List<AdminVariantInput> variants
-    ) {}
+            List<AdminVariantInput> variants,
+
+            @Valid
+            List<AdminMediaInput> media,
+
+            @Valid
+            AdminCertificateInput certificate
+    ) {
+        public AdminProductUpsertRequest(
+                String slug,
+                String titleEn,
+                String titleZh,
+                String descriptionEn,
+                String descriptionZh,
+                String category,
+                String material,
+                String originEn,
+                String originZh,
+                String gradeEn,
+                String gradeZh,
+                String dimensionsText,
+                BigDecimal weightGrams,
+                boolean isUnique,
+                String status,
+                boolean featured,
+                List<AdminVariantInput> variants
+        ) {
+            this(slug, titleEn, titleZh, descriptionEn, descriptionZh, category, material,
+                    originEn, originZh, gradeEn, gradeZh, dimensionsText, weightGrams,
+                    isUnique, status, featured, variants, null, null);
+        }
+    }
 
     public record StatusPatchRequest(
             @NotBlank

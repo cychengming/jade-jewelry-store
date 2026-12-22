@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Search,
   ShieldCheck,
@@ -20,20 +21,30 @@ import { useStore } from "@/context/StoreContext";
 import { ProductCategory, ProductMaterial } from "@/lib/types";
 import { CATEGORY_LABELS, MATERIAL_LABELS, t } from "@/lib/i18n";
 
-export default function StorefrontHomePage() {
-  const { locale, products, openWechatModal } = useStore();
+function StorefrontHomeInner() {
+  const searchParams = useSearchParams();
+  const { locale, products, loadingCatalog, openWechatModal } = useStore();
   const copy = t(locale);
 
+  const typeParam = searchParams.get("type");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<ProductCategory | "ALL">("ALL");
   const [material, setMaterial] = useState<ProductMaterial | "ALL">("ALL");
   const [inventoryType, setInventoryType] = useState<
     "ALL" | "UNIQUE" | "VARIANTS"
-  >("ALL");
+  >(() => (typeParam === "unique" ? "UNIQUE" : "ALL"));
   const [maxPriceUsd, setMaxPriceUsd] = useState<number>(0);
   const [includeSoldArchive, setIncludeSoldArchive] = useState<boolean>(true);
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(6);
+
+  useEffect(() => {
+    if (typeParam === "unique") {
+      setInventoryType("UNIQUE");
+    } else {
+      setInventoryType("ALL");
+    }
+  }, [typeParam]);
 
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -235,7 +246,7 @@ export default function StorefrontHomePage() {
       <section
         id="collection"
         style={{ overflowAnchor: "none" }}
-        className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8"
+        className="mx-auto max-w-7xl scroll-mt-24 px-4 py-14 sm:px-6 lg:px-8"
       >
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
           <div>
@@ -382,7 +393,26 @@ export default function StorefrontHomePage() {
         </div>
 
         {/* Product Grid */}
-        {filteredProducts.length === 0 ? (
+        {loadingCatalog && products.length === 0 ? (
+          <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={`skel-${idx}`}
+                className="overflow-hidden rounded-2xl border border-stone-warm bg-white"
+              >
+                <div className="aspect-square w-full animate-pulse bg-parchment" />
+                <div
+                  style={{ height: "208px" }}
+                  className="space-y-3 p-4"
+                >
+                  <div className="h-3 w-24 animate-pulse rounded bg-parchment" />
+                  <div className="h-5 w-4/5 animate-pulse rounded bg-parchment" />
+                  <div className="h-3 w-3/5 animate-pulse rounded bg-parchment" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : filteredProducts.length === 0 ? (
           <div className="mt-10 rounded-2xl border border-stone-warm bg-white px-6 py-16 text-center">
             <p className="font-editorial text-2xl font-semibold text-jade-950">
               {locale === "en"
@@ -463,5 +493,21 @@ export default function StorefrontHomePage() {
         )}
       </section>
     </StoreShell>
+  );
+}
+
+export default function StorefrontHomePage() {
+  return (
+    <Suspense
+      fallback={
+        <StoreShell>
+          <div className="mx-auto max-w-7xl px-4 py-20 text-center text-sm text-ink-muted">
+            Loading collection...
+          </div>
+        </StoreShell>
+      }
+    >
+      <StorefrontHomeInner />
+    </Suspense>
   );
 }

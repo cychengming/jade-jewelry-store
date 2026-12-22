@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { StoreShell } from "@/components/store/StoreShell";
 import { useStore } from "@/context/StoreContext";
+import { Order } from "@/lib/types";
 import {
   formatUsd,
   ORDER_STATUS_LABELS,
@@ -34,7 +35,37 @@ function OrderLookupInner() {
   const [submitted, setSubmitted] = useState(
     Boolean(searchParams.get("orderNumber"))
   );
+  const [matchedOrder, setMatchedOrder] = useState<Order | undefined>(
+    undefined
+  );
+  const [searching, setSearching] = useState(false);
   const isFreshCheckout = searchParams.get("fresh") === "1";
+
+  const performLookup = async (num: string, tok: string) => {
+    const cleanNum = num.trim();
+    const cleanTok = tok.trim();
+    if (!cleanNum || !cleanTok) {
+      setMatchedOrder(undefined);
+      return;
+    }
+    setSearching(true);
+    try {
+      const res = await fetch(
+        `/api/v1/orders/lookup?orderNumber=${encodeURIComponent(cleanNum)}&token=${encodeURIComponent(cleanTok)}`,
+        { cache: "no-store" }
+      );
+      if (res.ok) {
+        const found = (await res.json()) as Order;
+        setMatchedOrder(found);
+      } else {
+        setMatchedOrder(undefined);
+      }
+    } catch {
+      setMatchedOrder(undefined);
+    } finally {
+      setSearching(false);
+    }
+  };
 
   useEffect(() => {
     const qOrder = searchParams.get("orderNumber");
@@ -43,26 +74,21 @@ function OrderLookupInner() {
       setOrderNumber(qOrder);
       setToken(qToken || "");
       setSubmitted(true);
+      void performLookup(qOrder, qToken || "");
     }
   }, [searchParams]);
-
-  const matchedOrder = submitted
-    ? orders.find(
-        (o) =>
-          o.orderNumber.toLowerCase() === orderNumber.trim().toLowerCase() &&
-          o.lookupToken.toLowerCase() === token.trim().toLowerCase()
-      )
-    : undefined;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitted(true);
+    void performLookup(orderNumber, token);
   };
 
   const quickSelectOrder = (num: string, tok: string) => {
     setOrderNumber(num);
     setToken(tok);
     setSubmitted(true);
+    void performLookup(num, tok);
   };
 
   return (
@@ -140,27 +166,29 @@ function OrderLookupInner() {
           </div>
         </div>
 
-        {/* Quick Demo Order Chips */}
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-stone-warm/60 pt-4 text-xs">
-          <span className="text-ink-muted">{copy.demoOrdersHint}</span>
-          {orders.slice(0, 4).map((o) => (
-            <button
-              key={o.id}
-              type="button"
-              onClick={() => quickSelectOrder(o.orderNumber, o.lookupToken)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-stone-warm bg-parchment/70 px-3 py-1 font-mono text-[11px] font-medium text-jade-950 hover:border-jade-700 hover:bg-jade-50 transition-colors cursor-pointer"
-            >
-              <span>{o.orderNumber}</span>
-              <span className="font-sans text-[10px] text-ink-muted">
-                ({ORDER_STATUS_LABELS[o.status][locale]})
-              </span>
-            </button>
-          ))}
-        </div>
+        {/* Quick Demo Order Chips (shown only if orders exist in current session) */}
+        {orders.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-stone-warm/60 pt-4 text-xs">
+            <span className="text-ink-muted">{copy.demoOrdersHint}</span>
+            {orders.slice(0, 4).map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                onClick={() => quickSelectOrder(o.orderNumber, o.lookupToken)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-stone-warm bg-parchment/70 px-3 py-1 font-mono text-[11px] font-medium text-jade-950 hover:border-jade-700 hover:bg-jade-50 transition-colors cursor-pointer"
+              >
+                <span>{o.orderNumber}</span>
+                <span className="font-sans text-[10px] text-ink-muted">
+                  ({ORDER_STATUS_LABELS[o.status][locale]})
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </form>
 
       {/* Lookup Result */}
-      {submitted && !matchedOrder && (
+      {submitted && !searching && !matchedOrder && (
         <div className="mt-6 rounded-2xl border border-rose-200 bg-rose-50/70 p-6 text-center text-sm text-rose-900">
           {locale === "en"
             ? "No order matched that Order Number and Lookup Token. Try selecting one of the demo orders above."

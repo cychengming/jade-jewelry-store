@@ -90,16 +90,22 @@ function AdminOrdersInner() {
     setActionBanner("");
   };
 
-  const handleShip = (e: React.FormEvent) => {
+  const handleShip = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected || !trackingNumber.trim()) return;
-    shipOrder(selected.id, carrier, trackingNumber.trim());
-    setActionBanner(
-      `Order ${selected.orderNumber} marked SHIPPED (${carrier}: ${trackingNumber.trim()}) & tracking email dispatched to ${selected.customerEmail}.`
-    );
+    try {
+      await shipOrder(selected.id, carrier, trackingNumber.trim());
+      setActionBanner(
+        `Order ${selected.orderNumber} marked SHIPPED in PostgreSQL (${carrier}: ${trackingNumber.trim()}) & tracking email dispatched to ${selected.customerEmail}.`
+      );
+    } catch (err) {
+      setActionBanner(
+        err instanceof Error ? err.message : "Failed to ship order."
+      );
+    }
   };
 
-  const handleRefund = (e: React.FormEvent) => {
+  const handleRefund = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
     const maxRefundable = selected.totalCents - selected.refundedCents;
@@ -108,10 +114,16 @@ function AdminOrdersInner() {
       Math.round(Number(refundDollars || maxRefundable / 100) * 100)
     );
     if (requestedCents <= 0) return;
-    refundOrder(selected.id, requestedCents, restockItems, refundReason);
-    setActionBanner(
-      `Airwallex Refund of ${formatUsd(requestedCents)} issued for ${selected.orderNumber}.${restockItems ? " Returned items restocked & unique pieces republished." : ""}`
-    );
+    try {
+      await refundOrder(selected.id, requestedCents, restockItems, refundReason);
+      setActionBanner(
+        `Airwallex Refund of ${formatUsd(requestedCents)} recorded in PostgreSQL for ${selected.orderNumber}.${restockItems ? " Returned items restocked & unique pieces republished." : ""}`
+      );
+    } catch (err) {
+      setActionBanner(
+        err instanceof Error ? err.message : "Failed to refund order."
+      );
+    }
   };
 
   return (

@@ -33,8 +33,11 @@ function AdminLoginInner() {
         }),
       });
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error || "Authentication failed.");
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          detail?: string;
+        };
+        setError(data.detail || data.error || "Authentication failed.");
         setLoading(false);
         return;
       }

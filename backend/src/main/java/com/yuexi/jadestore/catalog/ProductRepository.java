@@ -1,6 +1,8 @@
 package com.yuexi.jadestore.catalog;
 
 import com.yuexi.jadestore.admin.AuditLogRepository;
+import com.yuexi.jadestore.catalog.ProductDtos.AdminCertificateInput;
+import com.yuexi.jadestore.catalog.ProductDtos.AdminMediaInput;
 import com.yuexi.jadestore.catalog.ProductDtos.AdminProductUpsertRequest;
 import com.yuexi.jadestore.catalog.ProductDtos.AdminVariantInput;
 import com.yuexi.jadestore.catalog.ProductDtos.InventoryAdjustRequest;
@@ -201,6 +203,13 @@ public class ProductRepository {
                     .update();
         }
 
+        if (req.media() != null && !req.media().isEmpty()) {
+            replaceMedia(productId, req.media());
+        }
+        if (req.certificate() != null) {
+            upsertCertificate(productId, req.certificate());
+        }
+
         auditLogRepository.append(
                 adminEmail,
                 "PRODUCT_CREATED",
@@ -210,6 +219,197 @@ public class ProductRepository {
         );
 
         return findById(productId).orElseThrow();
+    }
+
+    @Transactional
+    public ProductResponse updateProduct(UUID productId, AdminProductUpsertRequest req, String adminEmail) {
+        ProductResponse existing = findById(productId)
+                .orElseThrow(() -> new NoSuchElementException("Product not found: " + productId));
+
+        String slug = req.slug().isBlank() ? existing.slug() : req.slug();
+
+        jdbc.sql("""
+                UPDATE products
+                SET slug = :slug,
+                    title_en = :titleEn,
+                    title_zh = :titleZh,
+                    description_en = :descEn,
+                    description_zh = :descZh,
+                    category = :category,
+                    material = :material,
+                    origin_en = :originEn,
+                    origin_zh = :originZh,
+                    grade_en = :gradeEn,
+                    grade_zh = :gradeZh,
+                    dimensions_text = :dims,
+                    weight_grams = :weight,
+                    is_unique = :isUnique,
+                    status = :status,
+                    featured = :featured,
+                    updated_at = NOW()
+                WHERE id = :id
+                """)
+                .param("id", productId)
+                .param("slug", slug)
+                .param("titleEn", req.titleEn())
+                .param("titleZh", req.titleZh())
+                .param("descEn", req.descriptionEn())
+                .param("descZh", req.descriptionZh())
+                .param("category", req.category())
+                .param("material", req.material())
+                .param("originEn", req.originEn())
+                .param("originZh", req.originZh())
+                .param("gradeEn", req.gradeEn())
+                .param("gradeZh", req.gradeZh())
+                .param("dims", req.dimensionsText())
+                .param("weight", req.weightGrams())
+                .param("isUnique", req.isUnique())
+                .param("status", req.status())
+                .param("featured", req.featured())
+                .update();
+
+        Map<String, ProductVariantDto> existingBySku = new HashMap<>();
+        for (ProductVariantDto v : existing.variants()) {
+            existingBySku.put(v.sku().toUpperCase(), v);
+        }
+
+        List<String> incomingSkus = new ArrayList<>();
+        for (AdminVariantInput v : req.variants()) {
+            String normalizedSku = v.sku().toUpperCase();
+            incomingSkus.add(normalizedSku);
+            ProductVariantDto match = existingBySku.get(normalizedSku);
+            if (match != null) {
+                int safeReserved = Math.min(v.stockQty(), match.reservedQty());
+                jdbc.sql("""
+                        UPDATE product_variants
+                        SET label_en = :labelEn,
+                            label_zh = :labelZh,
+                            price_cents_usd = :price,
+                            stock_qty = :stock,
+                            reserved_qty = :reserved,
+                            version = version + 1,
+                            updated_at = NOW()
+                        WHERE id = :vid
+                        """)
+                        .param("labelEn", v.labelEn())
+                        .param("labelZh", v.labelZh())
+                        .param("price", v.priceCentsUsd())
+                        .param("stock", v.stockQty())
+                        .param("reserved", safeReserved)
+                        .param("vid", match.id())
+                        .update();
+            } else {
+                jdbc.sql("""
+                        INSERT INTO product_variants (id, product_id, sku, label_en, label_zh, price_cents_usd, stock_qty)
+                        VALUES (:id, :productId, :sku, :labelEn, :labelZh, :price, :stock)
+                        """)
+                        .param("id", UUID.randomUUID())
+                        .param("productId", productId)
+                        .param("sku", normalizedSku)
+                        .param("labelEn", v.labelEn())
+                        .param("labelZh", v.labelZh())
+                        .param("price", v.priceCentsUsd())
+                        .param("stock", v.stockQty())
+                        .update();
+            }
+        }
+
+        for (ProductVariantDto old : existing.variants()) {
+            if (!incomingSkus.contains(old.sku().toUpperCase())) {
+                Long orderRefs = jdbc.sql("SELECT COUNT(*) FROM order_items WHERE variant_id = :vid")
+                        .param("vid", old.id())
+                        .query(Long.class)
+                        .single();
+                if (orderRefs != null && orderRefs > 0) {
+                    jdbc.sql("UPDATE product_variants SET stock_qty = 0, reserved_qty = 0, updated_at = NOW() WHERE id = :vid")
+                            .param("vid", old.id())
+                            .update();
+                } else {
+                    jdbc.sql("DELETE FROM product_variants WHERE id = :vid")
+                            .param("vid", old.id())
+                            .update();
+                }
+            }
+        }
+
+        if (req.media() != null) {
+            replaceMedia(productId, req.media());
+        }
+        if (req.certificate() != null) {
+            upsertCertificate(productId, req.certificate());
+        }
+
+        auditLogRepository.append(
+                adminEmail,
+                "PRODUCT_UPDATED",
+                "PRODUCT",
+                slug,
+                "Updated product \"" + req.titleEn() + "\" (status=" + req.status() + ")."
+        );
+
+        return findById(productId).orElseThrow();
+    }
+
+    private void replaceMedia(UUID productId, List<AdminMediaInput> mediaList) {
+        jdbc.sql("DELETE FROM product_media WHERE product_id = :pid")
+                .param("pid", productId)
+                .update();
+
+        int idx = 0;
+        for (AdminMediaInput m : mediaList) {
+            jdbc.sql("""
+                    INSERT INTO product_media (
+                        id, product_id, media_type, provider_id, playback_url, thumbnail_url,
+                        status, duration_seconds, caption_en, caption_zh, sort_order
+                    ) VALUES (
+                        :id, :pid, :type, :providerId, :playbackUrl, :thumbnailUrl,
+                        :status, :duration, :captionEn, :captionZh, :sortOrder
+                    )
+                    """)
+                    .param("id", UUID.randomUUID())
+                    .param("pid", productId)
+                    .param("type", m.mediaType())
+                    .param("providerId", m.providerId())
+                    .param("playbackUrl", m.playbackUrl())
+                    .param("thumbnailUrl", m.thumbnailUrl())
+                    .param("status", m.status() == null || m.status().isBlank() ? "READY" : m.status())
+                    .param("duration", m.durationSeconds())
+                    .param("captionEn", m.captionEn() == null ? "" : m.captionEn())
+                    .param("captionZh", m.captionZh() == null ? "" : m.captionZh())
+                    .param("sortOrder", m.sortOrder() != null ? m.sortOrder() : idx)
+                    .update();
+            idx++;
+        }
+    }
+
+    private void upsertCertificate(UUID productId, AdminCertificateInput cert) {
+        jdbc.sql("""
+                INSERT INTO product_certificates (
+                    id, product_id, cert_number, issuer_name_en, issuer_name_zh,
+                    issued_date, image_url, verified_note_en, verified_note_zh
+                ) VALUES (
+                    :id, :pid, :certNumber, :issuerEn, :issuerZh,
+                    :issuedDate, :imageUrl, :noteEn, :noteZh
+                )
+                ON CONFLICT (product_id) DO UPDATE SET
+                    cert_number = EXCLUDED.cert_number,
+                    issuer_name_en = EXCLUDED.issuer_name_en,
+                    issuer_name_zh = EXCLUDED.issuer_name_zh,
+                    issued_date = EXCLUDED.issued_date,
+                    image_url = EXCLUDED.image_url,
+                    verified_note_en = EXCLUDED.verified_note_en,
+                    verified_note_zh = EXCLUDED.verified_note_zh
+                """)
+                .param("id", UUID.randomUUID())
+                .param("pid", productId)
+                .param("certNumber", cert.certNumber())
+                .param("issuerEn", cert.issuerNameEn() == null ? "" : cert.issuerNameEn())
+                .param("issuerZh", cert.issuerNameZh() == null ? "" : cert.issuerNameZh())
+                .param("issuedDate", cert.issuedDate() != null ? cert.issuedDate() : java.time.LocalDate.now())
+                .param("imageUrl", cert.imageUrl())
+                .param("noteEn", cert.verifiedNoteEn() == null ? "" : cert.verifiedNoteEn())
+                .param("noteZh", cert.verifiedNoteZh() == null ? "" : cert.verifiedNoteZh())
+                .update();
     }
 
     @Transactional

@@ -1,12 +1,18 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
+import { usePathname } from "next/navigation";
 import {
   AuditLogEntry,
   CartItem,
   Locale,
   Order,
-  OrderItem,
   PaymentMethodType,
   Product,
   ShippingAddress,
@@ -14,17 +20,28 @@ import {
   ShippingZoneCode,
   StoreContactSettings,
 } from "@/lib/types";
-import {
-  INITIAL_AUDIT_LOGS,
-  INITIAL_CONTACT_SETTINGS,
-  INITIAL_ORDERS,
-  INITIAL_PRODUCTS,
-  INITIAL_SHIPPING_ZONES,
-} from "@/lib/mock-data";
 
-const STORAGE_KEY = "yuexi_jade_prototype_v3_paginated";
+const CLIENT_PREFS_KEY = "yuexi_jade_client_prefs_v1";
 
-interface PersistedState {
+const DEFAULT_CONTACT_SETTINGS: StoreContactSettings = {
+  storeNameEn: "YUEXI ATELIER",
+  storeNameZh: "月溪玉轩",
+  wechatId: "YuexiJade_Concierge",
+  wechatQrLabelEn: "Scan to add our Chief Gemologist on WeChat",
+  wechatQrLabelZh: "微信扫码添加主理人，获取自然光视频与私人定制",
+  whatsapp: "+65 8812 9688",
+  email: "concierge@yuexiatelier.com",
+  defaultInquiryEn:
+    "Hello, I would like to view additional natural daylight video or inquire about this jade piece.",
+  defaultInquiryZh: "您好，我想了解更多关于这件玉石的自然光细节视频或咨询价格。",
+};
+
+interface ClientPrefs {
+  locale: Locale;
+  cart: CartItem[];
+}
+
+interface StoreState {
   locale: Locale;
   products: Product[];
   cart: CartItem[];
@@ -34,8 +51,9 @@ interface PersistedState {
   auditLogs: AuditLogEntry[];
 }
 
-interface StoreContextValue extends PersistedState {
+interface StoreContextValue extends StoreState {
   hydrated: boolean;
+  loadingCatalog: boolean;
   cartOpen: boolean;
   setCartOpen: (open: boolean) => void;
   wechatModalProduct: Product | null;
@@ -56,12 +74,12 @@ interface StoreContextValue extends PersistedState {
     shippingZoneCode: ShippingZoneCode;
     shippingAddress: ShippingAddress;
     paymentMethodType: PaymentMethodType;
-  }) => Order;
-  saveProduct: (product: Product, isNew: boolean) => void;
+  }) => Promise<Order>;
+  saveProduct: (product: Product, isNew: boolean) => Promise<void>;
   updateProductStatus: (
     productId: string,
     status: Product["status"]
-  ) => void;
+  ) => Promise<void>;
   adjustInventory: (payload: {
     productId: string;
     updates: Array<{
@@ -71,54 +89,91 @@ interface StoreContextValue extends PersistedState {
     }>;
     reason: string;
     note?: string;
-  }) => void;
+  }) => Promise<void>;
   shipOrder: (
     orderId: string,
     carrier: string,
     trackingNumber: string
-  ) => void;
+  ) => Promise<void>;
   refundOrder: (
     orderId: string,
     refundAmountCents: number,
     restockItems: boolean,
     reason: string
-  ) => void;
-  updateShippingZones: (zones: ShippingZone[]) => void;
-  updateContactSettings: (settings: StoreContactSettings) => void;
+  ) => Promise<void>;
+  updateShippingZones: (zones: ShippingZone[]) => Promise<void>;
+  updateContactSettings: (settings: StoreContactSettings) => Promise<void>;
+  refreshFromServer: () => Promise<void>;
   resetDemoData: () => void;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
-function makeDefaultState(): PersistedState {
+function mapStoreSettings(raw: Record<string, string>): StoreContactSettings {
   return {
-    locale: "en",
-    products: INITIAL_PRODUCTS,
-    cart: [],
-    orders: INITIAL_ORDERS,
-    shippingZones: INITIAL_SHIPPING_ZONES,
-    contactSettings: INITIAL_CONTACT_SETTINGS,
-    auditLogs: INITIAL_AUDIT_LOGS,
+    storeNameEn: raw.store_name_en || DEFAULT_CONTACT_SETTINGS.storeNameEn,
+    storeNameZh: raw.store_name_zh || DEFAULT_CONTACT_SETTINGS.storeNameZh,
+    wechatId: raw.wechat_id || DEFAULT_CONTACT_SETTINGS.wechatId,
+    wechatQrLabelEn: DEFAULT_CONTACT_SETTINGS.wechatQrLabelEn,
+    wechatQrLabelZh: DEFAULT_CONTACT_SETTINGS.wechatQrLabelZh,
+    wechatQrCustomUrl: raw.wechat_qr_custom_url || undefined,
+    whatsapp: raw.whatsapp || DEFAULT_CONTACT_SETTINGS.whatsapp,
+    email: raw.email || DEFAULT_CONTACT_SETTINGS.email,
+    defaultInquiryEn:
+      raw.default_inquiry_en || DEFAULT_CONTACT_SETTINGS.defaultInquiryEn,
+    defaultInquiryZh:
+      raw.default_inquiry_zh || DEFAULT_CONTACT_SETTINGS.defaultInquiryZh,
   };
 }
 
+async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await res.json()) as {
+      detail?: string;
+      error?: string;
+      errors?: string[];
+    };
+    if (body.errors && body.errors.length > 0) {
+      return body.errors.join(" ");
+    }
+    return body.detail || body.error || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<PersistedState>(makeDefaultState);
+  const pathname = usePathname();
+  const isAdminRoute =
+    Boolean(pathname?.startsWith("/admin")) && pathname !== "/admin/login";
+
+  const [state, setState] = useState<StoreState>({
+    locale: "en",
+    products: [],
+    cart: [],
+    orders: [],
+    shippingZones: [],
+    contactSettings: DEFAULT_CONTACT_SETTINGS,
+    auditLogs: [],
+  });
   const [hydrated, setHydrated] = useState(false);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [cartOpen, setCartOpen] = useState(false);
   const [wechatModalOpen, setWechatModalOpen] = useState(false);
   const [wechatModalProduct, setWechatModalProduct] = useState<Product | null>(
     null
   );
 
+  // 1. Load only client preferences (locale + cart) from localStorage
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const raw = window.localStorage.getItem(CLIENT_PREFS_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<PersistedState>;
+        const parsed = JSON.parse(raw) as Partial<ClientPrefs>;
         setState((prev) => ({
           ...prev,
-          ...parsed,
+          locale: parsed.locale === "zh" ? "zh" : "en",
+          cart: Array.isArray(parsed.cart) ? parsed.cart : [],
         }));
       }
     } catch {
@@ -128,15 +183,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // 2. Persist only locale + cart to localStorage
   useEffect(() => {
     if (!hydrated) return;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const prefs: ClientPrefs = { locale: state.locale, cart: state.cart };
+      window.localStorage.setItem(CLIENT_PREFS_KEY, JSON.stringify(prefs));
     } catch {
       // Ignore quota errors
     }
-  }, [state, hydrated]);
+  }, [state.locale, state.cart, hydrated]);
 
+  // 3. Sync document lang, title, and cookie
   useEffect(() => {
     if (!hydrated) return;
     document.documentElement.lang = state.locale === "zh" ? "zh-CN" : "en";
@@ -146,6 +204,105 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : "YUEXI ATELIER | Fine Natural Jade & Heirloom Jewelry";
     document.cookie = `yuexi_locale=${state.locale}; path=/; max-age=31536000; SameSite=Lax`;
   }, [state.locale, hydrated]);
+
+  // 4. Fetch live data from Spring Boot + PostgreSQL
+  const loadPublicData = useCallback(async () => {
+    try {
+      const [prodRes, zoneRes, settingsRes] = await Promise.all([
+        fetch("/api/v1/products?size=50&includeSoldArchive=true", {
+          cache: "no-store",
+        }),
+        fetch("/api/v1/shipping-zones", { cache: "no-store" }),
+        fetch("/api/v1/store-settings", { cache: "no-store" }),
+      ]);
+
+      const prodData = prodRes.ok
+        ? ((await prodRes.json()) as { items?: Product[] })
+        : null;
+      const zoneData = zoneRes.ok
+        ? ((await zoneRes.json()) as ShippingZone[])
+        : null;
+      const settingsData = settingsRes.ok
+        ? ((await settingsRes.json()) as Record<string, string>)
+        : null;
+
+      setState((prev) => ({
+        ...prev,
+        products: prodData?.items ?? prev.products,
+        shippingZones: zoneData ?? prev.shippingZones,
+        contactSettings: settingsData
+          ? mapStoreSettings(settingsData)
+          : prev.contactSettings,
+      }));
+    } catch (err) {
+      console.error("Failed to load catalog from backend:", err);
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, []);
+
+  const loadAdminData = useCallback(async () => {
+    try {
+      const [prodRes, orderRes, auditRes, zoneRes] = await Promise.all([
+        fetch("/api/admin/products?size=50", {
+          credentials: "include",
+          cache: "no-store",
+        }),
+        fetch("/api/admin/orders?size=50", {
+          credentials: "include",
+          cache: "no-store",
+        }),
+        fetch("/api/admin/audit-logs?size=50", {
+          credentials: "include",
+          cache: "no-store",
+        }),
+        fetch("/api/admin/settings/shipping", {
+          credentials: "include",
+          cache: "no-store",
+        }),
+      ]);
+
+      const prodData = prodRes.ok
+        ? ((await prodRes.json()) as { items?: Product[] })
+        : null;
+      const orderData = orderRes.ok
+        ? ((await orderRes.json()) as { items?: Order[] })
+        : null;
+      const auditData = auditRes.ok
+        ? ((await auditRes.json()) as AuditLogEntry[])
+        : null;
+      const zoneData = zoneRes.ok
+        ? ((await zoneRes.json()) as ShippingZone[])
+        : null;
+
+      setState((prev) => ({
+        ...prev,
+        products: prodData?.items ?? prev.products,
+        orders: orderData?.items ?? prev.orders,
+        auditLogs: auditData ?? prev.auditLogs,
+        shippingZones: zoneData ?? prev.shippingZones,
+      }));
+    } catch (err) {
+      console.error("Failed to load admin data from backend:", err);
+    }
+  }, []);
+
+  const refreshFromServer = useCallback(async () => {
+    await loadPublicData();
+    if (isAdminRoute) {
+      await loadAdminData();
+    }
+  }, [isAdminRoute, loadPublicData, loadAdminData]);
+
+  useEffect(() => {
+    void loadPublicData();
+  }, [loadPublicData]);
+
+  useEffect(() => {
+    if (isAdminRoute) {
+      void loadAdminData();
+    }
+  }, [isAdminRoute, loadAdminData]);
 
   const setLocale = (locale: Locale) => {
     setState((prev) => ({ ...prev, locale }));
@@ -237,179 +394,131 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return zone.flatRateCents;
   };
 
-  const completeCheckout = (payload: {
+  const completeCheckout = async (payload: {
     customerEmail: string;
     shippingZoneCode: ShippingZoneCode;
     shippingAddress: ShippingAddress;
     paymentMethodType: PaymentMethodType;
-  }): Order => {
-    const orderItems: OrderItem[] = [];
-    let subtotalCents = 0;
+  }): Promise<Order> => {
+    const res = await fetch("/api/v1/checkout/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customerEmail: payload.customerEmail,
+        shippingZoneCode: payload.shippingZoneCode,
+        shippingAddress: payload.shippingAddress,
+        paymentMethodType: payload.paymentMethodType,
+        acceptedCustomsDap: true,
+        items: state.cart.map((ci) => ({
+          variantId: ci.variantId,
+          quantity: ci.quantity,
+        })),
+      }),
+    });
 
-    for (const ci of state.cart) {
-      const product = state.products.find((p) => p.id === ci.productId);
-      const variant = product?.variants.find((v) => v.id === ci.variantId);
-      if (!product || !variant) continue;
-      const thumb =
-        product.media.find((m) => m.mediaType === "IMAGE")?.thumbnailUrl ||
-        product.media[0]?.thumbnailUrl ||
-        "/images/bangle-imperial.jpg";
-      orderItems.push({
-        variantId: variant.id,
-        productId: product.id,
-        slug: product.slug,
-        sku: variant.sku,
-        snapshotTitleEn: product.titleEn,
-        snapshotTitleZh: product.titleZh,
-        variantLabelEn: variant.labelEn,
-        variantLabelZh: variant.labelZh,
-        unitPriceCents: variant.priceCentsUsd,
-        quantity: ci.quantity,
-        isUnique: product.isUnique,
-        thumbnailUrl: thumb,
-      });
-      subtotalCents += variant.priceCentsUsd * ci.quantity;
+    if (!res.ok) {
+      throw new Error(
+        await parseErrorMessage(res, "Checkout could not be completed.")
+      );
     }
 
-    const shippingCents = calculateShippingCents(
-      subtotalCents,
-      payload.shippingZoneCode
-    );
-    const totalCents = subtotalCents + shippingCents;
-    const seq = 1043 + state.orders.length;
-    const orderNumber = `YX-2026-${seq}`;
-    const lookupToken = `tok_${Math.random().toString(16).slice(2, 10)}`;
-    const nowIso = new Date().toISOString();
+    const createdOrder = (await res.json()) as Order;
+    setState((prev) => ({
+      ...prev,
+      cart: [],
+      orders: [createdOrder, ...prev.orders],
+    }));
+    await loadPublicData();
+    return createdOrder;
+  };
 
-    const newOrder: Order = {
-      id: `ord-${seq}`,
-      orderNumber,
-      lookupToken,
-      customerEmail: payload.customerEmail,
-      status: "PAID",
-      subtotalCents,
-      shippingCents,
-      totalCents,
-      refundedCents: 0,
-      paymentProvider: "airwallex",
-      providerCheckoutId: `awx_chk_${Math.random().toString(16).slice(2, 14)}`,
-      providerPaymentId: `int_sea_${Math.random().toString(36).slice(2, 12)}`,
-      paymentMethodType: payload.paymentMethodType,
-      shippingZoneCode: payload.shippingZoneCode,
-      incoterms: "DAP",
-      shippingAddress: payload.shippingAddress,
-      emailSentLog: [
-        `${nowIso.slice(0, 16).replace("T", " ")} UTC — Airwallex webhook payment_intent.succeeded verified; confirmation & lookup link emailed to ${payload.customerEmail}`,
-      ],
-      items: orderItems,
-      createdAt: nowIso,
+  const saveProduct = async (product: Product, isNew: boolean) => {
+    const body = {
+      slug: product.slug,
+      titleEn: product.titleEn,
+      titleZh: product.titleZh,
+      descriptionEn: product.descriptionEn,
+      descriptionZh: product.descriptionZh,
+      category: product.category,
+      material: product.material,
+      originEn: product.originEn,
+      originZh: product.originZh,
+      gradeEn: product.gradeEn,
+      gradeZh: product.gradeZh,
+      dimensionsText: product.dimensionsText,
+      weightGrams: product.weightGrams,
+      isUnique: product.isUnique,
+      status: product.status,
+      featured: Boolean(product.featured),
+      variants: product.variants.map((v) => ({
+        sku: v.sku,
+        labelEn: v.labelEn,
+        labelZh: v.labelZh,
+        priceCentsUsd: v.priceCentsUsd,
+        stockQty: v.stockQty,
+      })),
+      media: product.media.map((m, idx) => ({
+        mediaType: m.mediaType,
+        providerId: m.providerId || null,
+        playbackUrl: m.playbackUrl,
+        thumbnailUrl: m.thumbnailUrl,
+        status: m.status || "READY",
+        durationSeconds: m.durationSeconds ?? null,
+        captionEn: m.captionEn || "",
+        captionZh: m.captionZh || "",
+        sortOrder: m.sortOrder ?? idx,
+      })),
+      certificate: product.certificate
+        ? {
+            certNumber: product.certificate.certNumber,
+            issuerNameEn: product.certificate.issuerNameEn,
+            issuerNameZh: product.certificate.issuerNameZh,
+            issuedDate: product.certificate.issuedDate,
+            imageUrl: product.certificate.imageUrl,
+            verifiedNoteEn: product.certificate.verifiedNoteEn,
+            verifiedNoteZh: product.certificate.verifiedNoteZh,
+          }
+        : null,
     };
 
-    setState((prev) => {
-      // Decrement stock & auto-mark unique pieces SOLD_OUT
-      const updatedProducts = prev.products.map((p) => {
-        const matchedItems = orderItems.filter((oi) => oi.productId === p.id);
-        if (matchedItems.length === 0) return p;
-
-        const nextVariants = p.variants.map((v) => {
-          const ordered = matchedItems.find((oi) => oi.variantId === v.id);
-          if (!ordered) return v;
-          return {
-            ...v,
-            stockQty: Math.max(0, v.stockQty - ordered.quantity),
-          };
-        });
-
-        const totalRemaining = nextVariants.reduce(
-          (sum, v) => sum + v.stockQty,
-          0
-        );
-        const nextStatus =
-          totalRemaining === 0 && p.status === "PUBLISHED"
-            ? "SOLD_OUT"
-            : p.status;
-
-        return {
-          ...p,
-          variants: nextVariants,
-          status: nextStatus,
-        };
-      });
-
-      const auditEntry: AuditLogEntry = {
-        id: `aud-${Date.now()}`,
-        adminEmail: "airwallex-webhook@system",
-        action: "CHECKOUT_COMMITTED",
-        entityType: "ORDER",
-        entityId: orderNumber,
-        summary: `Paid via Airwallex (${payload.paymentMethodType}, $${(totalCents / 100).toFixed(2)}). Stock committed${orderItems.some((i) => i.isUnique) ? " & unique piece(s) auto-marked SOLD_OUT" : ""}.`,
-        createdAt: nowIso,
-      };
-
-      return {
-        ...prev,
-        products: updatedProducts,
-        cart: [],
-        orders: [newOrder, ...prev.orders],
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
+    const url = isNew
+      ? "/api/admin/products"
+      : `/api/admin/products/${product.id}`;
+    const res = await fetch(url, {
+      method: isNew ? "POST" : "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(body),
     });
 
-    return newOrder;
+    if (!res.ok) {
+      throw new Error(
+        await parseErrorMessage(res, "Failed to save product to database.")
+      );
+    }
+
+    await loadAdminData();
   };
 
-  const saveProduct = (product: Product, isNew: boolean) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => {
-      const nextProducts = isNew
-        ? [product, ...prev.products]
-        : prev.products.map((p) => (p.id === product.id ? product : p));
-      const auditEntry: AuditLogEntry = {
-        id: `aud-${Date.now()}`,
-        adminEmail: "curator@yuexiatelier.com",
-        action: isNew ? "PRODUCT_CREATED" : "PRODUCT_UPDATED",
-        entityType: "PRODUCT",
-        entityId: product.slug,
-        summary: `${isNew ? "Created" : "Updated"} "${product.titleEn}" (${product.isUnique ? "Unique 1/1" : `${product.variants.length} variants`}, status: ${product.status}).`,
-        createdAt: nowIso,
-      };
-      return {
-        ...prev,
-        products: nextProducts,
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
-    });
-  };
-
-  const updateProductStatus = (
+  const updateProductStatus = async (
     productId: string,
     status: Product["status"]
   ) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => {
-      const target = prev.products.find((p) => p.id === productId);
-      if (!target) return prev;
-      const nextProducts = prev.products.map((p) =>
-        p.id === productId ? { ...p, status } : p
-      );
-      const auditEntry: AuditLogEntry = {
-        id: `aud-${Date.now()}`,
-        adminEmail: "curator@yuexiatelier.com",
-        action: "PRODUCT_STATUS_CHANGED",
-        entityType: "PRODUCT",
-        entityId: target.slug,
-        summary: `Changed "${target.titleEn}" status from ${target.status} to ${status}.`,
-        createdAt: nowIso,
-      };
-      return {
-        ...prev,
-        products: nextProducts,
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
+    const res = await fetch(`/api/admin/products/${productId}/status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ status }),
     });
+    if (!res.ok) {
+      throw new Error(
+        await parseErrorMessage(res, "Failed to update product status.")
+      );
+    }
+    await loadAdminData();
   };
 
-  const adjustInventory = (payload: {
+  const adjustInventory = async (payload: {
     productId: string;
     updates: Array<{
       variantId: string;
@@ -419,223 +528,118 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     reason: string;
     note?: string;
   }) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => {
-      const target = prev.products.find((p) => p.id === payload.productId);
-      if (!target) return prev;
-
-      const changes: string[] = [];
-      const nextVariants = target.variants.map((v) => {
-        const upd = payload.updates.find((u) => u.variantId === v.id);
-        if (!upd) return v;
-        const clampedStock = target.isUnique
-          ? Math.max(0, Math.min(1, upd.stockQty))
-          : Math.max(0, upd.stockQty);
-        const clampedReserved = Math.max(
-          0,
-          Math.min(clampedStock, upd.reservedQty)
-        );
-        if (
-          clampedStock !== v.stockQty ||
-          clampedReserved !== v.reservedQty
-        ) {
-          changes.push(
-            `${v.sku}: onHand ${v.stockQty}→${clampedStock}, reserved ${v.reservedQty}→${clampedReserved}`
+    const targetProduct = state.products.find((p) => p.id === payload.productId);
+    const res = await fetch(`/api/admin/products/${payload.productId}/inventory`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({
+        updates: payload.updates.map((u) => {
+          const matchedVariant = targetProduct?.variants.find(
+            (v) => v.id === u.variantId
           );
-        }
-        return {
-          ...v,
-          stockQty: clampedStock,
-          reservedQty: clampedReserved,
-        };
-      });
-
-      const totalStock = nextVariants.reduce((sum, v) => sum + v.stockQty, 0);
-      let nextStatus = target.status;
-      if (totalStock === 0 && target.status === "PUBLISHED") {
-        nextStatus = "SOLD_OUT";
-      } else if (totalStock > 0 && target.status === "SOLD_OUT") {
-        nextStatus = "PUBLISHED";
-      }
-
-      const nextProducts = prev.products.map((p) =>
-        p.id === target.id
-          ? { ...p, variants: nextVariants, status: nextStatus }
-          : p
-      );
-
-      const auditEntry: AuditLogEntry = {
-        id: `aud-${Date.now()}`,
-        adminEmail: "curator@yuexiatelier.com",
-        action: "INVENTORY_ADJUSTED",
-        entityType: "PRODUCT",
-        entityId: target.slug,
-        summary: `${payload.reason}: ${changes.join("; ") || "No numeric change"}${payload.note ? ` (${payload.note})` : ""}.`,
-        createdAt: nowIso,
-      };
-
-      return {
-        ...prev,
-        products: nextProducts,
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
+          return {
+            variantId: u.variantId,
+            targetStockQty: u.stockQty,
+            targetReservedQty: u.reservedQty,
+            expectedVersion: matchedVariant?.version ?? 0,
+          };
+        }),
+        reason: payload.reason,
+        note: payload.note || "",
+      }),
     });
+
+    if (!res.ok) {
+      throw new Error(
+        await parseErrorMessage(res, "Failed to adjust inventory.")
+      );
+    }
+    await loadAdminData();
   };
 
-  const shipOrder = (
+  const shipOrder = async (
     orderId: string,
     carrier: string,
     trackingNumber: string
   ) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => {
-      const target = prev.orders.find((o) => o.id === orderId);
-      if (!target) return prev;
-      const emailEntry = `${nowIso.slice(0, 16).replace("T", " ")} UTC — Shipment notification (${carrier}: ${trackingNumber}) dispatched via Resend to ${target.customerEmail}`;
-      const nextOrders = prev.orders.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              status: "SHIPPED" as const,
-              trackingCarrier: carrier,
-              trackingNumber,
-              shippedAt: nowIso,
-              emailSentLog: [...o.emailSentLog, emailEntry],
-            }
-          : o
-      );
-      const auditEntry: AuditLogEntry = {
-        id: `aud-${Date.now()}`,
-        adminEmail: "curator@yuexiatelier.com",
-        action: "ORDER_SHIPPED",
-        entityType: "ORDER",
-        entityId: target.orderNumber,
-        summary: `Shipped via ${carrier} (${trackingNumber}); buyer tracking email sent.`,
-        createdAt: nowIso,
-      };
-      return {
-        ...prev,
-        orders: nextOrders,
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
+    const res = await fetch(`/api/admin/orders/${orderId}/ship`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ trackingCarrier: carrier, trackingNumber }),
     });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, "Failed to ship order."));
+    }
+    await loadAdminData();
   };
 
-  const refundOrder = (
+  const refundOrder = async (
     orderId: string,
     refundAmountCents: number,
     restockItems: boolean,
     reason: string
   ) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => {
-      const target = prev.orders.find((o) => o.id === orderId);
-      if (!target) return prev;
-      const newRefundedTotal = Math.min(
-        target.totalCents,
-        target.refundedCents + refundAmountCents
-      );
-      const emailEntry = `${nowIso.slice(0, 16).replace("T", " ")} UTC — Airwallex refund ($${(refundAmountCents / 100).toFixed(2)}) confirmed to ${target.customerEmail}`;
-
-      const nextOrders = prev.orders.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              status: "REFUNDED" as const,
-              refundedCents: newRefundedTotal,
-              emailSentLog: [...o.emailSentLog, emailEntry],
-            }
-          : o
-      );
-
-      let nextProducts = prev.products;
-      if (restockItems) {
-        nextProducts = prev.products.map((p) => {
-          const matched = target.items.filter((i) => i.productId === p.id);
-          if (matched.length === 0) return p;
-          const nextVariants = p.variants.map((v) => {
-            const ordered = matched.find((m) => m.variantId === v.id);
-            if (!ordered) return v;
-            return {
-              ...v,
-              stockQty: p.isUnique ? 1 : v.stockQty + ordered.quantity,
-            };
-          });
-          return {
-            ...p,
-            variants: nextVariants,
-            status: p.status === "SOLD_OUT" ? "PUBLISHED" : p.status,
-          };
-        });
-      }
-
-      const auditEntry: AuditLogEntry = {
-        id: `aud-${Date.now()}`,
-        adminEmail: "curator@yuexiatelier.com",
-        action: "ORDER_REFUNDED",
-        entityType: "ORDER",
-        entityId: target.orderNumber,
-        summary: `Issued Airwallex refund of $${(refundAmountCents / 100).toFixed(2)} (${reason}). ${restockItems ? "Restocked returned items & republished unique pieces." : "No restock."}`,
-        createdAt: nowIso,
-      };
-
-      return {
-        ...prev,
-        orders: nextOrders,
-        products: nextProducts,
-        auditLogs: [auditEntry, ...prev.auditLogs],
-      };
+    const res = await fetch(`/api/admin/orders/${orderId}/refund`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ refundAmountCents, restockItems, reason }),
     });
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, "Failed to refund order."));
+    }
+    await loadAdminData();
   };
 
-  const updateShippingZones = (zones: ShippingZone[]) => {
-    const nowIso = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      shippingZones: zones,
-      auditLogs: [
-        {
-          id: `aud-${Date.now()}`,
-          adminEmail: "curator@yuexiatelier.com",
-          action: "SHIPPING_ZONES_UPDATED",
-          entityType: "SHIPPING",
-          entityId: "shipping_zones",
-          summary: `Updated ${zones.length} regional shipping zones & free-over thresholds.`,
-          createdAt: nowIso,
-        },
-        ...prev.auditLogs,
-      ],
-    }));
+  const updateShippingZones = async (zones: ShippingZone[]) => {
+    const res = await fetch("/api/admin/settings/shipping", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(zones),
+    });
+    if (!res.ok) {
+      throw new Error(
+        await parseErrorMessage(res, "Failed to save shipping zones.")
+      );
+    }
+    await loadAdminData();
   };
 
-  const updateContactSettings = (settings: StoreContactSettings) => {
-    const nowIso = new Date().toISOString();
+  const updateContactSettings = async (settings: StoreContactSettings) => {
+    const res = await fetch("/api/admin/settings/contact", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({
+        store_name_en: settings.storeNameEn,
+        store_name_zh: settings.storeNameZh,
+        wechat_id: settings.wechatId,
+        whatsapp: settings.whatsapp,
+        email: settings.email,
+        default_inquiry_en: settings.defaultInquiryEn,
+        default_inquiry_zh: settings.defaultInquiryZh,
+        wechat_qr_custom_url: settings.wechatQrCustomUrl || "",
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(
+        await parseErrorMessage(res, "Failed to save contact settings.")
+      );
+    }
+    const updated = (await res.json()) as Record<string, string>;
     setState((prev) => ({
       ...prev,
-      contactSettings: settings,
-      auditLogs: [
-        {
-          id: `aud-${Date.now()}`,
-          adminEmail: "curator@yuexiatelier.com",
-          action: "CONTACT_SETTINGS_UPDATED",
-          entityType: "CONTACT",
-          entityId: "store_settings",
-          summary: `Updated seller WeChat ID (${settings.wechatId}) & concierge inquiry settings.`,
-          createdAt: nowIso,
-        },
-        ...prev.auditLogs,
-      ],
+      contactSettings: mapStoreSettings(updated),
     }));
+    await loadAdminData();
   };
 
   const resetDemoData = () => {
-    const fresh = makeDefaultState();
-    setState(fresh);
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    clearCart();
+    void refreshFromServer();
   };
 
   return (
@@ -643,6 +647,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       value={{
         ...state,
         hydrated,
+        loadingCatalog,
         cartOpen,
         setCartOpen,
         wechatModalOpen,
@@ -663,6 +668,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         refundOrder,
         updateShippingZones,
         updateContactSettings,
+        refreshFromServer,
         resetDemoData,
       }}
     >

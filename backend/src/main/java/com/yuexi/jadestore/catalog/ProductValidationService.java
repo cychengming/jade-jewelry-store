@@ -1,5 +1,7 @@
 package com.yuexi.jadestore.catalog;
 
+import com.yuexi.jadestore.catalog.ProductDtos.AdminCertificateInput;
+import com.yuexi.jadestore.catalog.ProductDtos.AdminMediaInput;
 import com.yuexi.jadestore.catalog.ProductDtos.AdminProductUpsertRequest;
 import com.yuexi.jadestore.catalog.ProductDtos.AdminVariantInput;
 import com.yuexi.jadestore.config.GlobalExceptionHandler.UnprocessableEntityException;
@@ -32,6 +34,30 @@ public class ProductValidationService {
                 ))
                 .toList();
 
+        List<AdminMediaInput> cleanMedia = req.media() == null ? null : req.media().stream()
+                .map(m -> new AdminMediaInput(
+                        m.mediaType(),
+                        m.providerId() == null ? null : TextSanitizer.sanitizeSingleLine(m.providerId()),
+                        m.playbackUrl().trim(),
+                        m.thumbnailUrl().trim(),
+                        (m.status() == null || m.status().isBlank()) ? "READY" : m.status().trim().toUpperCase(),
+                        m.durationSeconds(),
+                        TextSanitizer.sanitizeSingleLine(m.captionEn()),
+                        TextSanitizer.sanitizeSingleLine(m.captionZh()),
+                        m.sortOrder()
+                ))
+                .toList();
+
+        AdminCertificateInput cleanCert = req.certificate() == null ? null : new AdminCertificateInput(
+                TextSanitizer.sanitizeSingleLine(req.certificate().certNumber()),
+                TextSanitizer.sanitizeSingleLine(req.certificate().issuerNameEn()),
+                TextSanitizer.sanitizeSingleLine(req.certificate().issuerNameZh()),
+                req.certificate().issuedDate(),
+                req.certificate().imageUrl().trim(),
+                TextSanitizer.sanitizeSingleLine(req.certificate().verifiedNoteEn()),
+                TextSanitizer.sanitizeSingleLine(req.certificate().verifiedNoteZh())
+        );
+
         AdminProductUpsertRequest cleaned = new AdminProductUpsertRequest(
                 TextSanitizer.sanitizeSingleLine(req.slug()).toLowerCase(),
                 TextSanitizer.sanitizeSingleLine(req.titleEn()),
@@ -49,7 +75,9 @@ public class ProductValidationService {
                 req.isUnique(),
                 req.status(),
                 req.featured(),
-                cleanVariants
+                cleanVariants,
+                cleanMedia,
+                cleanCert
         );
 
         List<String> errors = new ArrayList<>();

@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -53,10 +54,25 @@ public class AdminCatalogController {
             @Valid @RequestBody AdminProductUpsertRequest request,
             Authentication authentication
     ) {
-        // New products created via REST before photo upload should start as DRAFT;
-        // Publish-Gate enforces READY photo before status=PUBLISHED.
-        AdminProductUpsertRequest validated = validationService.sanitizeAndValidate(request, false);
+        boolean hasReadyPhoto = request.media() != null && request.media().stream()
+                .anyMatch(m -> "IMAGE".equalsIgnoreCase(m.mediaType())
+                        && (m.status() == null || "READY".equalsIgnoreCase(m.status())));
+        AdminProductUpsertRequest validated = validationService.sanitizeAndValidate(request, hasReadyPhoto);
         return productRepository.createProduct(validated, authentication.getName());
+    }
+
+    @PutMapping("/{id}")
+    public ProductResponse updateProduct(
+            @PathVariable UUID id,
+            @Valid @RequestBody AdminProductUpsertRequest request,
+            Authentication authentication
+    ) {
+        boolean hasReadyPhoto = request.media() != null
+                ? request.media().stream().anyMatch(m -> "IMAGE".equalsIgnoreCase(m.mediaType())
+                        && (m.status() == null || "READY".equalsIgnoreCase(m.status())))
+                : productRepository.hasReadyPhoto(id);
+        AdminProductUpsertRequest validated = validationService.sanitizeAndValidate(request, hasReadyPhoto);
+        return productRepository.updateProduct(id, validated, authentication.getName());
     }
 
     @PatchMapping("/{id}/status")

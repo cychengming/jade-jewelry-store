@@ -63,6 +63,7 @@ export default function GuestCheckoutPage() {
     useState<PaymentMethodType>("paynow");
   const [lockSeconds, setLockSeconds] = useState(30 * 60);
   const [processing, setProcessing] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
 
   useEffect(() => {
     if (!checkoutModalOpen) return;
@@ -109,10 +110,11 @@ export default function GuestCheckoutPage() {
     setCheckoutModalOpen(true);
   };
 
-  const handleSimulatePayment = () => {
+  const handleSimulatePayment = async () => {
     setProcessing(true);
-    window.setTimeout(() => {
-      const order = completeCheckout({
+    setCheckoutError("");
+    try {
+      const order = await completeCheckout({
         customerEmail: email.trim() || "guest@example.sg",
         shippingZoneCode: zoneCode,
         shippingAddress: {
@@ -126,14 +128,21 @@ export default function GuestCheckoutPage() {
         },
         paymentMethodType: paymentMethod,
       });
-      setProcessing(false);
       setCheckoutModalOpen(false);
       router.push(
         `/orders/lookup?orderNumber=${encodeURIComponent(
           order.orderNumber
         )}&token=${encodeURIComponent(order.lookupToken)}&fresh=1`
       );
-    }, 850);
+    } catch (err) {
+      setCheckoutError(
+        err instanceof Error
+          ? err.message
+          : "Checkout failed. Please review your cart and try again."
+      );
+    } finally {
+      setProcessing(false);
+    }
   };
 
   return (
@@ -793,10 +802,16 @@ export default function GuestCheckoutPage() {
                   )}
                 </div>
 
+                {checkoutError && (
+                  <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+                    {checkoutError}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={processing}
-                  onClick={handleSimulatePayment}
+                  onClick={() => void handleSimulatePayment()}
                   className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-[#612FFF] py-3 text-sm font-semibold text-white shadow-sm hover:bg-[#5022e0] disabled:opacity-60 transition-colors cursor-pointer"
                 >
                   <CheckCircle2 className="h-4 w-4" />

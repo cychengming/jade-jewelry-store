@@ -22,6 +22,7 @@ export interface ProductVariant {
   priceCentsUsd: number;
   stockQty: number;
   reservedQty: number;
+  version?: number;
 }
 
 export interface ProductMedia {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
   MessageCircle,
@@ -27,6 +27,17 @@ export default function AdminShippingSettingsPage() {
     JSON.parse(JSON.stringify(contactSettings))
   );
   const [savedNotice, setSavedNotice] = useState("");
+  const [errorNotice, setErrorNotice] = useState("");
+
+  useEffect(() => {
+    if (shippingZones.length > 0) {
+      setZones(JSON.parse(JSON.stringify(shippingZones)));
+    }
+  }, [shippingZones]);
+
+  useEffect(() => {
+    setContact(JSON.parse(JSON.stringify(contactSettings)));
+  }, [contactSettings]);
 
   const updateZone = (idx: number, patch: Partial<ShippingZone>) => {
     setZones((prev) =>
@@ -34,22 +45,36 @@ export default function AdminShippingSettingsPage() {
     );
   };
 
-  const handleSaveShipping = (e: React.FormEvent) => {
+  const handleSaveShipping = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateShippingZones(zones);
-    setSavedNotice(
-      "Shipping zones saved — Guest Checkout calculator updated immediately."
-    );
-    setTimeout(() => setSavedNotice(""), 3500);
+    setErrorNotice("");
+    try {
+      await updateShippingZones(zones);
+      setSavedNotice(
+        "Shipping zones saved to PostgreSQL — Guest Checkout calculator updated immediately."
+      );
+      setTimeout(() => setSavedNotice(""), 3500);
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "Failed to save shipping zones."
+      );
+    }
   };
 
-  const handleSaveContact = (e: React.FormEvent) => {
+  const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateContactSettings(contact);
-    setSavedNotice(
-      "WeChat QR & concierge contact settings saved — Product inquiry modal updated."
-    );
-    setTimeout(() => setSavedNotice(""), 3500);
+    setErrorNotice("");
+    try {
+      await updateContactSettings(contact);
+      setSavedNotice(
+        "WeChat QR & concierge contact settings saved to PostgreSQL — Product inquiry modal updated."
+      );
+      setTimeout(() => setSavedNotice(""), 3500);
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "Failed to save contact settings."
+      );
+    }
   };
 
   const handleQrUpload = (file: File | undefined) => {
@@ -81,6 +106,11 @@ export default function AdminShippingSettingsPage() {
           <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-950">
             <CheckCircle2 className="h-4 w-4 text-emerald-700" />
             <span>{savedNotice}</span>
+          </div>
+        )}
+        {errorNotice && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
+            {errorNotice}
           </div>
         )}
 
