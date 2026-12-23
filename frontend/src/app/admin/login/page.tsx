@@ -1,11 +1,10 @@
 "use client";
 
 import React, { Suspense, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Lock, ShieldCheck, KeyRound, AlertCircle } from "lucide-react";
 
 function AdminLoginInner() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next") || "/admin";
 
@@ -42,8 +41,7 @@ function AdminLoginInner() {
         return;
       }
       const safeNext = nextPath.startsWith("/admin") ? nextPath : "/admin";
-      router.push(safeNext);
-      router.refresh();
+      window.location.assign(safeNext);
     } catch {
       setError("Network error while signing in.");
       setLoading(false);

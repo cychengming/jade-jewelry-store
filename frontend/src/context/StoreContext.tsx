@@ -284,9 +284,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const orderData = orderRes.ok
         ? ((await orderRes.json()) as { items?: Order[] })
         : null;
-      const auditData = auditRes.ok
-        ? ((await auditRes.json()) as AuditLogEntry[])
+      const auditRaw = auditRes.ok
+        ? ((await auditRes.json()) as
+            | AuditLogEntry[]
+            | { items?: AuditLogEntry[] })
         : null;
+      const auditData = Array.isArray(auditRaw)
+        ? auditRaw
+        : auditRaw?.items ?? null;
       const zoneData = zoneRes.ok
         ? ((await zoneRes.json()) as ShippingZone[])
         : null;

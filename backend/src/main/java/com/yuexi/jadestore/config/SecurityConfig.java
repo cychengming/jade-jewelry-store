@@ -46,7 +46,9 @@ public class SecurityConfig {
     @Bean
     CorsConfigurationSource corsConfigurationSource(AppProperties properties) {
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(properties.cors().allowedOrigins());
+        var patterns = new java.util.ArrayList<>(properties.cors().allowedOrigins());
+        patterns.add("https://jade-store-frontend-*.run.app");
+        config.setAllowedOriginPatterns(patterns);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("Content-Type", "Accept", "X-Requested-With"));
         config.setAllowCredentials(true);

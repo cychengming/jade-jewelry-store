@@ -63,11 +63,16 @@ export async function middleware(request: NextRequest) {
     request.method !== "OPTIONS"
   ) {
     const origin = request.headers.get("origin");
-    const host = request.headers.get("host");
+    const host =
+      request.headers.get("x-forwarded-host") || request.headers.get("host");
     if (origin && host) {
       try {
         const originHost = new URL(origin).host;
-        if (originHost !== host) {
+        const allowedHosts = host
+          .split(",")
+          .map((h) => h.trim())
+          .filter(Boolean);
+        if (!allowedHosts.includes(originHost)) {
           return applySecurityHeaders(
             NextResponse.json({ error: "Forbidden origin" }, { status: 403 }),
             true
