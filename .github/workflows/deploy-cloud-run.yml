@@ -190,7 +190,7 @@ jobs:
             --max-instances=3
             --cpu-throttling
           secrets: |
-            DATABASE_PASSWORD=jade-db-password:latest
+            DATABASE_PASSWORD=jade-store-micro-db-password:latest
             ADMIN_SESSION_SECRET=jade-admin-session-secret:latest
             AIRWALLEX_CLIENT_ID=jade-airwallex-client-id:latest
             AIRWALLEX_API_KEY=jade-airwallex-api-key:latest
