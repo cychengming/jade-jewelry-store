@@ -37,3 +37,11 @@ app:
     stream-customer-subdomain: ${CF_STREAM_SUBDOMAIN:https://customer-demo.cloudflarestream.com}
   payments:
     provider: ${PAYMENT_PROVIDER:airwallex}
+    sandbox-mode: ${AIRWALLEX_SANDBOX_MODE:true}
+    api-base-url: ${AIRWALLEX_API_BASE_URL:https://api-demo.airwallex.com}
+    checkout-base-url: ${AIRWALLEX_CHECKOUT_BASE_URL:https://checkout-demo.airwallex.com}
+    client-id: ${AIRWALLEX_CLIENT_ID:}
+    api-key: ${AIRWALLEX_API_KEY:}
+    webhook-secret: ${AIRWALLEX_WEBHOOK_SECRET:whsec_yuexi_local_dev_secret_change_in_prod}
+    reservation-ttl-minutes: ${CHECKOUT_RESERVATION_TTL_MINUTES:30}
+    frontend-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}

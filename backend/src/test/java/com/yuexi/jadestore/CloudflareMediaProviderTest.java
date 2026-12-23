@@ -16,7 +16,7 @@ class CloudflareMediaProviderTest {
                     new AppProperties.Cors(List.of("http://localhost:3000")),
                     new AppProperties.Security("test-secret-1234567890", false, 8, "a@b.com", "pass"),
                     new AppProperties.Media("cloudflare", "https://media.yuexiatelier.com", "https://stream.yuexiatelier.com"),
-                    new AppProperties.Payments("airwallex")
+                    AppProperties.Payments.defaults("airwallex")
             )
     );
 

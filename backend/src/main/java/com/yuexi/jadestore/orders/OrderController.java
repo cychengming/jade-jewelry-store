@@ -2,6 +2,9 @@ package com.yuexi.jadestore.orders;
 
 import com.yuexi.jadestore.admin.AuditLogRepository;
 import com.yuexi.jadestore.catalog.ProductDtos.PaginatedResponse;
+import com.yuexi.jadestore.checkout.AirwallexPaymentGateway;
+import com.yuexi.jadestore.checkout.PaymentGateway;
+import com.yuexi.jadestore.config.AppProperties;
 import com.yuexi.jadestore.config.TextSanitizer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
@@ -22,15 +25,20 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 
@@ -113,28 +121,55 @@ public class OrderController {
             Instant createdAt
     ) {}
 
+    public record CheckoutSessionResponse(
+            OrderDto order,
+            String checkoutUrl,
+            Instant reservationExpiresAt,
+            String mode
+    ) {}
+
+    public record SandboxActionRequest(
+            @NotBlank String orderNumber,
+            @NotBlank String lookupToken,
+            @Pattern(regexp = "^(paynow|sea_wallets|alipay|wechat_pay|card)$") String paymentMethodType
+    ) {}
+
     private final JdbcClient jdbc;
     private final AuditLogRepository auditLogRepository;
     private final ObjectMapper objectMapper;
+    private final PaymentGateway paymentGateway;
+    private final AirwallexPaymentGateway airwallexGateway;
+    private final OrderPaymentService orderPaymentService;
+    private final AppProperties appProperties;
 
     public OrderController(
             JdbcClient jdbc,
             AuditLogRepository auditLogRepository,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            PaymentGateway paymentGateway,
+            AirwallexPaymentGateway airwallexGateway,
+            OrderPaymentService orderPaymentService,
+            AppProperties appProperties
     ) {
         this.jdbc = jdbc;
         this.auditLogRepository = auditLogRepository;
         this.objectMapper = objectMapper;
+        this.paymentGateway = paymentGateway;
+        this.airwallexGateway = airwallexGateway;
+        this.orderPaymentService = orderPaymentService;
+        this.appProperties = appProperties;
     }
 
     /**
-     * Atomic checkout endpoint: locks variant rows with SELECT ... FOR UPDATE,
-     * calculates prices & SEA shipping strictly server-side from PostgreSQL,
-     * commits stock & auto-marks unique 1/1 jade pieces SOLD_OUT.
+     * Phase 1 of two-phase atomic checkout:
+     * - Locks variant rows with SELECT ... FOR UPDATE
+     * - Atomically reserves stock in product_variants.reserved_qty + inventory_reservations (30-min TTL)
+     * - Creates PENDING_PAYMENT order + Airwallex PaymentIntent / Hosted Checkout session
+     * Final stock commit happens ONLY upon HMAC-verified webhook payment_intent.succeeded.
      */
     @PostMapping("/api/v1/checkout/sessions")
     @Transactional
-    public OrderDto createCheckoutAndCommit(@Valid @RequestBody CheckoutRequest req) throws Exception {
+    public CheckoutSessionResponse createCheckoutSession(@Valid @RequestBody CheckoutRequest req) throws Exception {
         long subtotalCents = 0L;
         record ResolvedLine(
                 UUID variantId, UUID productId, String sku, String titleEn, String titleZh,
@@ -204,9 +239,24 @@ public class OrderController {
         String plainToken = "tok_" + HexFormat.of().formatHex(rawToken);
         String tokenHash = sha256Hex(plainToken);
 
-        String checkoutId = "awx_chk_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
-        String paymentId = "int_sea_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+        String frontendBase = appProperties.payments().frontendBaseUrl();
+        String returnUrl = frontendBase + "/orders/lookup?orderNumber="
+                + URLEncoder.encode(orderNumber, StandardCharsets.UTF_8)
+                + "&token=" + URLEncoder.encode(plainToken, StandardCharsets.UTF_8)
+                + "&fresh=1";
+        String cancelUrl = frontendBase + "/checkout?cancelled=1";
+
+        var gatewaySession = paymentGateway.createHostedCheckout(
+                orderNumber,
+                totalCents,
+                req.customerEmail().trim().toLowerCase(),
+                returnUrl,
+                cancelUrl
+        );
+
         String addressJson = objectMapper.writeValueAsString(req.shippingAddress());
+        int ttlMinutes = Math.max(5, appProperties.payments().reservationTtlMinutes());
+        OffsetDateTime expiresAt = OffsetDateTime.now().plusMinutes(ttlMinutes);
 
         jdbc.sql("""
                 INSERT INTO orders (
@@ -215,9 +265,9 @@ public class OrderController {
                     payment_provider, provider_checkout_id, provider_payment_id,
                     payment_method_type, shipping_zone_code, shipping_address_json
                 ) VALUES (
-                    :id, :orderNum, :tokenHash, :email, 'PAID', 'DAP',
+                    :id, :orderNum, :tokenHash, :email, 'PENDING_PAYMENT', 'DAP',
                     :sub, :ship, :tot, 0,
-                    'airwallex', :chkId, :payId,
+                    :provider, :chkId, :payId,
                     :method, :zone, CAST(:addr AS jsonb)
                 )
                 """)
@@ -228,8 +278,9 @@ public class OrderController {
                 .param("sub", subtotalCents)
                 .param("ship", shippingCents)
                 .param("tot", totalCents)
-                .param("chkId", checkoutId)
-                .param("payId", paymentId)
+                .param("provider", paymentGateway.providerName())
+                .param("chkId", gatewaySession.providerCheckoutId())
+                .param("payId", gatewaySession.providerPaymentId())
                 .param("method", req.paymentMethodType())
                 .param("zone", req.shippingZoneCode())
                 .param("addr", addressJson)
@@ -258,31 +309,130 @@ public class OrderController {
                     .param("uniq", line.isUnique())
                     .update();
 
-            jdbc.sql("UPDATE product_variants SET stock_qty = stock_qty - :qty, version = version + 1, updated_at = NOW() WHERE id = :vid")
+            // Reserve stock atomically (does not decrement physical stock_qty until webhook succeeds)
+            jdbc.sql("""
+                    UPDATE product_variants
+                    SET reserved_qty = reserved_qty + :qty,
+                        version = version + 1,
+                        updated_at = NOW()
+                    WHERE id = :vid
+                    """)
                     .param("qty", line.qty())
                     .param("vid", line.variantId())
                     .update();
 
-            Long remaining = jdbc.sql("SELECT COALESCE(SUM(stock_qty), 0) FROM product_variants WHERE product_id = :pid")
-                    .param("pid", line.productId())
-                    .query(Long.class)
-                    .single();
-            if (remaining != null && remaining == 0) {
-                jdbc.sql("UPDATE products SET status = 'SOLD_OUT', updated_at = NOW() WHERE id = :pid")
-                        .param("pid", line.productId())
-                        .update();
-            }
+            jdbc.sql("""
+                    INSERT INTO inventory_reservations (
+                        reservation_type, order_id, variant_id, quantity, status, note, expires_at
+                    ) VALUES (
+                        'CHECKOUT_LOCK', :oid, :vid, :qty, 'ACTIVE', :note, :expiresAt
+                    )
+                    """)
+                    .param("oid", orderId)
+                    .param("vid", line.variantId())
+                    .param("qty", line.qty())
+                    .param("note", "Checkout lock for " + orderNumber)
+                    .param("expiresAt", expiresAt)
+                    .update();
         }
 
         auditLogRepository.append(
-                "airwallex-webhook@system",
-                "CHECKOUT_COMMITTED",
+                "checkout@system",
+                "CHECKOUT_RESERVED",
                 "ORDER",
                 orderNumber,
-                "Order committed via Airwallex (" + req.paymentMethodType() + ", $" + (totalCents / 100.0) + ")."
+                "Reserved stock for " + ttlMinutes + " min (intent " + gatewaySession.providerPaymentId()
+                        + ", $" + (totalCents / 100.0) + " USD). Awaiting Airwallex webhook."
         );
 
-        return loadOrder(orderId, plainToken);
+        String mode = gatewaySession.checkoutUrl() != null ? "AIRWALLEX_LIVE" : "LOCAL_SANDBOX";
+        return new CheckoutSessionResponse(
+                loadOrder(orderId, plainToken),
+                gatewaySession.checkoutUrl(),
+                expiresAt.toInstant(),
+                mode
+        );
+    }
+
+    /**
+     * Local sandbox helper (disabled in production): generates a genuine HMAC-SHA256 signed
+     * Airwallex payment_intent.succeeded webhook payload and routes it through the exact same
+     * verification & idempotent settlement pipeline as live Airwallex webhooks.
+     */
+    @PostMapping("/api/v1/checkout/sandbox-confirm")
+    public OrderDto confirmSandboxCheckout(@Valid @RequestBody SandboxActionRequest req) throws Exception {
+        if (!airwallexGateway.isSandboxMode()) {
+            throw new IllegalStateException("Sandbox confirmation is disabled in production mode.");
+        }
+        OrderDto pending = lookupGuestOrder(req.orderNumber(), req.lookupToken());
+        if (req.paymentMethodType() != null && !req.paymentMethodType().isBlank()) {
+            jdbc.sql("UPDATE orders SET payment_method_type = :method, updated_at = NOW() WHERE id = :oid")
+                    .param("method", req.paymentMethodType())
+                    .param("oid", pending.id())
+                    .update();
+        }
+
+        String method = req.paymentMethodType() != null ? req.paymentMethodType() : pending.paymentMethodType();
+        String presCurr = switch (method) {
+            case "paynow" -> "SGD";
+            case "sea_wallets" -> "MYR";
+            case "alipay", "wechat_pay" -> "CNY";
+            default -> "USD";
+        };
+        BigDecimal fxRate = switch (method) {
+            case "paynow" -> new BigDecimal("1.340000");
+            case "sea_wallets" -> new BigDecimal("4.450000");
+            case "alipay", "wechat_pay" -> new BigDecimal("7.250000");
+            default -> BigDecimal.ONE;
+        };
+        long presMinor = BigDecimal.valueOf(pending.totalCents())
+                .multiply(fxRate)
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValue();
+
+        String rawWebhook = objectMapper.writeValueAsString(Map.of(
+                "id", "evt_sandbox_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14),
+                "name", "payment_intent.succeeded",
+                "data", Map.of(
+                        "object", Map.of(
+                                "id", pending.providerPaymentId(),
+                                "currency", "USD",
+                                "amount", BigDecimal.valueOf(pending.totalCents(), 2),
+                                "presentment_currency", presCurr,
+                                "presentment_amount_minor", presMinor,
+                                "settlement_currency", "USD",
+                                "fx_rate_snapshot", fxRate
+                        )
+                )
+        ));
+        String ts = String.valueOf(Instant.now().toEpochMilli());
+        String sig = airwallexGateway.signPayload(ts, rawWebhook);
+        var verified = paymentGateway.verifyAndParseWebhook(rawWebhook, sig, ts);
+        orderPaymentService.handleVerifiedWebhook(paymentGateway.providerName(), verified);
+
+        return loadOrder(pending.id(), req.lookupToken().trim());
+    }
+
+    /**
+     * Local sandbox helper: releases the 30-min PostgreSQL CHECKOUT_LOCK when buyer cancels checkout.
+     */
+    @PostMapping("/api/v1/checkout/sandbox-cancel")
+    public OrderDto cancelSandboxCheckout(@Valid @RequestBody SandboxActionRequest req) throws Exception {
+        if (!airwallexGateway.isSandboxMode()) {
+            throw new IllegalStateException("Sandbox cancellation is disabled in production mode.");
+        }
+        OrderDto pending = lookupGuestOrder(req.orderNumber(), req.lookupToken());
+        String rawWebhook = objectMapper.writeValueAsString(Map.of(
+                "id", "evt_cancel_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14),
+                "name", "payment_intent.cancelled",
+                "data", Map.of("object", Map.of("id", pending.providerPaymentId()))
+        ));
+        String ts = String.valueOf(Instant.now().toEpochMilli());
+        String sig = airwallexGateway.signPayload(ts, rawWebhook);
+        var verified = paymentGateway.verifyAndParseWebhook(rawWebhook, sig, ts);
+        orderPaymentService.handleVerifiedWebhook(paymentGateway.providerName(), verified);
+
+        return loadOrder(pending.id(), req.lookupToken().trim());
     }
 
     @GetMapping("/api/v1/orders/lookup")
@@ -378,6 +528,12 @@ public class OrderController {
             throw new IllegalStateException("Order is already fully refunded.");
         }
 
+        var gatewayRefund = paymentGateway.issueRefund(
+                existing.providerPaymentId(),
+                amount,
+                TextSanitizer.sanitizeSingleLine(req.reason())
+        );
+
         jdbc.sql("""
                 UPDATE orders
                 SET status = 'REFUNDED', refunded_cents = refunded_cents + :amt, updated_at = NOW()
@@ -406,7 +562,8 @@ public class OrderController {
                 "ORDER_REFUNDED",
                 "ORDER",
                 existing.orderNumber(),
-                "Airwallex refund $" + (amount / 100.0) + " (" + TextSanitizer.sanitizeSingleLine(req.reason()) + ")."
+                "Airwallex refund " + gatewayRefund.providerRefundId() + " ($" + (amount / 100.0)
+                        + ", " + TextSanitizer.sanitizeSingleLine(req.reason()) + ")."
                         + (req.restockItems() ? " Restocked returned items." : "")
         );
         return loadOrder(id, null);

@@ -86,4 +86,14 @@ public class GlobalExceptionHandler {
         pd.setTitle("Bad Request");
         return pd;
     }
+
+    @ExceptionHandler(SecurityException.class)
+    ProblemDetail handleUnauthorized(SecurityException ex) {
+        ProblemDetail pd = ProblemDetail.forStatusAndDetail(
+                HttpStatus.UNAUTHORIZED,
+                ex.getMessage() == null ? "Unauthorized." : ex.getMessage()
+        );
+        pd.setTitle("Unauthorized");
+        return pd;
+    }
 }

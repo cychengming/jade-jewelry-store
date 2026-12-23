@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { StoreShell } from "@/components/store/StoreShell";
-import { useStore } from "@/context/StoreContext";
+import { CheckoutSessionResult, useStore } from "@/context/StoreContext";
 import { PaymentMethodType, ShippingZoneCode } from "@/lib/types";
 import {
   formatMyrApprox,
@@ -39,7 +39,9 @@ export default function GuestCheckoutPage() {
     products,
     shippingZones,
     calculateShippingCents,
-    completeCheckout,
+    createCheckoutSession,
+    confirmSandboxPayment,
+    cancelSandboxPayment,
     openWechatModal,
   } = useStore();
   const copy = t(locale);
@@ -58,21 +60,31 @@ export default function GuestCheckoutPage() {
   const [country, setCountry] = useState("Singapore");
 
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [activeSession, setActiveSession] =
+    useState<CheckoutSessionResult | null>(null);
   const [acceptedCustoms, setAcceptedCustoms] = useState(true);
   const [paymentMethod, setPaymentMethod] =
     useState<PaymentMethodType>("paynow");
   const [lockSeconds, setLockSeconds] = useState(30 * 60);
+  const [reserving, setReserving] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
 
   useEffect(() => {
-    if (!checkoutModalOpen) return;
-    setLockSeconds(30 * 60);
+    if (!checkoutModalOpen || !activeSession) return;
+    const computeRemaining = () => {
+      const diff = Math.floor(
+        (new Date(activeSession.reservationExpiresAt).getTime() - Date.now()) /
+          1000
+      );
+      return Math.max(0, diff);
+    };
+    setLockSeconds(computeRemaining());
     const interval = window.setInterval(() => {
-      setLockSeconds((s) => (s > 0 ? s - 1 : 0));
+      setLockSeconds(computeRemaining());
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [checkoutModalOpen]);
+  }, [checkoutModalOpen, activeSession]);
 
   const enriched = cart
     .map((ci) => {
@@ -104,17 +116,13 @@ export default function GuestCheckoutPage() {
   const lockMin = Math.floor(lockSeconds / 60);
   const lockSec = lockSeconds % 60;
 
-  const handleOpenCheckout = (e: React.FormEvent) => {
+  const handleOpenCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (enriched.length === 0) return;
-    setCheckoutModalOpen(true);
-  };
-
-  const handleSimulatePayment = async () => {
-    setProcessing(true);
+    if (enriched.length === 0 || reserving) return;
+    setReserving(true);
     setCheckoutError("");
     try {
-      const order = await completeCheckout({
+      const session = await createCheckoutSession({
         customerEmail: email.trim() || "guest@example.sg",
         shippingZoneCode: zoneCode,
         shippingAddress: {
@@ -128,7 +136,51 @@ export default function GuestCheckoutPage() {
         },
         paymentMethodType: paymentMethod,
       });
+
+      if (session.checkoutUrl) {
+        // Real Airwallex Hosted Payment Page redirect when live/sandbox keys are configured
+        window.location.href = session.checkoutUrl;
+        return;
+      }
+
+      setActiveSession(session);
+      setCheckoutModalOpen(true);
+    } catch (err) {
+      setCheckoutError(
+        err instanceof Error
+          ? err.message
+          : "Could not reserve stock for checkout."
+      );
+    } finally {
+      setReserving(false);
+    }
+  };
+
+  const handleCancelCheckout = async () => {
+    if (processing) return;
+    const sessionToCancel = activeSession;
+    setCheckoutModalOpen(false);
+    setActiveSession(null);
+    if (sessionToCancel) {
+      await cancelSandboxPayment({
+        orderNumber: sessionToCancel.order.orderNumber,
+        lookupToken: sessionToCancel.order.lookupToken,
+      });
+    }
+  };
+
+  const handleSimulatePayment = async () => {
+    if (!activeSession) return;
+    setProcessing(true);
+    setCheckoutError("");
+    try {
+      const order = await confirmSandboxPayment({
+        orderNumber: activeSession.order.orderNumber,
+        lookupToken: activeSession.order.lookupToken,
+        paymentMethodType: paymentMethod,
+      });
       setCheckoutModalOpen(false);
+      setActiveSession(null);
       router.push(
         `/orders/lookup?orderNumber=${encodeURIComponent(
           order.orderNumber
@@ -508,13 +560,25 @@ export default function GuestCheckoutPage() {
                   </span>
                 </label>
 
+                {checkoutError && !checkoutModalOpen && (
+                  <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
+                    {checkoutError}
+                  </div>
+                )}
+
                 <button
                   type="submit"
-                  disabled={!acceptedCustoms}
+                  disabled={!acceptedCustoms || reserving}
                   className="mt-4 flex w-full items-center justify-center gap-2 rounded-full bg-jade-900 py-3.5 text-sm font-medium text-white shadow-sm hover:bg-jade-800 disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   <Lock className="h-4 w-4" />
-                  <span>{copy.openCheckoutBtn}</span>
+                  <span>
+                    {reserving
+                      ? locale === "en"
+                        ? "Reserving Stock in PostgreSQL..."
+                        : "正在锁定数据库库存..."
+                      : copy.openCheckoutBtn}
+                  </span>
                 </button>
               </div>
             </div>
@@ -527,7 +591,7 @@ export default function GuestCheckoutPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
             className="fixed inset-0 bg-slate-950/65 backdrop-blur-xs"
-            onClick={() => !processing && setCheckoutModalOpen(false)}
+            onClick={() => void handleCancelCheckout()}
           />
           <div className="relative z-10 w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200">
             {/* Airwallex-style header */}
@@ -552,7 +616,7 @@ export default function GuestCheckoutPage() {
               <button
                 type="button"
                 disabled={processing}
-                onClick={() => setCheckoutModalOpen(false)}
+                onClick={() => void handleCancelCheckout()}
                 className="rounded-full p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
               >
                 <X className="h-4 w-4" />

@@ -51,6 +51,13 @@ interface StoreState {
   auditLogs: AuditLogEntry[];
 }
 
+export interface CheckoutSessionResult {
+  order: Order;
+  checkoutUrl: string | null;
+  reservationExpiresAt: string;
+  mode: "AIRWALLEX_LIVE" | "LOCAL_SANDBOX";
+}
+
 interface StoreContextValue extends StoreState {
   hydrated: boolean;
   loadingCatalog: boolean;
@@ -69,12 +76,21 @@ interface StoreContextValue extends StoreState {
     subtotalCents: number,
     zoneCode: ShippingZoneCode
   ) => number;
-  completeCheckout: (payload: {
+  createCheckoutSession: (payload: {
     customerEmail: string;
     shippingZoneCode: ShippingZoneCode;
     shippingAddress: ShippingAddress;
     paymentMethodType: PaymentMethodType;
+  }) => Promise<CheckoutSessionResult>;
+  confirmSandboxPayment: (payload: {
+    orderNumber: string;
+    lookupToken: string;
+    paymentMethodType: PaymentMethodType;
   }) => Promise<Order>;
+  cancelSandboxPayment: (payload: {
+    orderNumber: string;
+    lookupToken: string;
+  }) => Promise<void>;
   saveProduct: (product: Product, isNew: boolean) => Promise<void>;
   updateProductStatus: (
     productId: string,
@@ -394,12 +410,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return zone.flatRateCents;
   };
 
-  const completeCheckout = async (payload: {
+  const createCheckoutSession = async (payload: {
     customerEmail: string;
     shippingZoneCode: ShippingZoneCode;
     shippingAddress: ShippingAddress;
     paymentMethodType: PaymentMethodType;
-  }): Promise<Order> => {
+  }): Promise<CheckoutSessionResult> => {
     const res = await fetch("/api/v1/checkout/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -418,18 +434,55 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     if (!res.ok) {
       throw new Error(
-        await parseErrorMessage(res, "Checkout could not be completed.")
+        await parseErrorMessage(
+          res,
+          "Unable to reserve inventory for checkout."
+        )
       );
     }
 
-    const createdOrder = (await res.json()) as Order;
+    const session = (await res.json()) as CheckoutSessionResult;
+    await loadPublicData();
+    return session;
+  };
+
+  const confirmSandboxPayment = async (payload: {
+    orderNumber: string;
+    lookupToken: string;
+    paymentMethodType: PaymentMethodType;
+  }): Promise<Order> => {
+    const res = await fetch("/api/v1/checkout/sandbox-confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      throw new Error(
+        await parseErrorMessage(res, "Payment confirmation failed.")
+      );
+    }
+
+    const paidOrder = (await res.json()) as Order;
     setState((prev) => ({
       ...prev,
       cart: [],
-      orders: [createdOrder, ...prev.orders],
+      orders: [paidOrder, ...prev.orders.filter((o) => o.id !== paidOrder.id)],
     }));
     await loadPublicData();
-    return createdOrder;
+    return paidOrder;
+  };
+
+  const cancelSandboxPayment = async (payload: {
+    orderNumber: string;
+    lookupToken: string;
+  }): Promise<void> => {
+    await fetch("/api/v1/checkout/sandbox-cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => undefined);
+    await loadPublicData();
   };
 
   const saveProduct = async (product: Product, isNew: boolean) => {
@@ -660,7 +713,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         removeFromCart,
         clearCart,
         calculateShippingCents,
-        completeCheckout,
+        createCheckoutSession,
+        confirmSandboxPayment,
+        cancelSandboxPayment,
         saveProduct,
         updateProductStatus,
         adjustInventory,

@@ -21,7 +21,7 @@ class AdminSessionServiceTest {
                         "TestPass123!"
                 ),
                 new AppProperties.Media("cloudflare", "https://media.example.com", "https://stream.example.com"),
-                new AppProperties.Payments("airwallex")
+                AppProperties.Payments.defaults("airwallex")
         );
         return new AdminSessionService(props);
     }

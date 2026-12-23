@@ -27,5 +27,20 @@ public record AppProperties(
             String streamCustomerSubdomain
     ) {}
 
-    public record Payments(String provider) {}
+    public record Payments(
+            String provider,
+            boolean sandboxMode,
+            String apiBaseUrl,
+            String checkoutBaseUrl,
+            String clientId,
+            String apiKey,
+            String webhookSecret,
+            int reservationTtlMinutes,
+            String frontendBaseUrl
+    ) {
+        public static Payments defaults(String provider) {
+            return new Payments(provider, true, "https://api-demo.airwallex.com", "https://checkout-demo.airwallex.com",
+                    "", "", "whsec_test", 30, "http://localhost:3000");
+        }
+    }
 }
