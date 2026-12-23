@@ -23,6 +23,7 @@
 - Never modify an already-applied migration; create a new migration instead.
 
 ## Commits, Pull Requests & CI/CD
+- **Pull Requests Required (never push directly to `main`):** For every change targeting `main`, always create a dedicated branch (`feat/...`, `fix/...`, `docs/...`, `ci/...`, `refactor/...`), push the branch, and open a Pull Request into `main` so **CI** (`backend-verify`, `frontend-verify`) and **CodeQL** run and pass green before merging.
 - **Conventional Commits (required for Release Please):** Format every git commit message and PR title as `<type>(<optional-scope>): <short imperative summary>`:
   - `feat:` — new user-facing capability (minor bump)
   - `fix:` — bug fix (patch bump)
