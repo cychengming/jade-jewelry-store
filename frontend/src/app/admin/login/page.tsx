@@ -97,10 +97,14 @@ function AdminLoginInner() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">
+            <label
+              htmlFor="admin-login-email"
+              className="block text-xs font-semibold text-slate-700"
+            >
               Admin Email
             </label>
             <input
+              id="admin-login-email"
               type="email"
               required
               autoComplete="username"
@@ -112,10 +116,14 @@ function AdminLoginInner() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">
+            <label
+              htmlFor="admin-login-password"
+              className="block text-xs font-semibold text-slate-700"
+            >
               Password
             </label>
             <input
+              id="admin-login-password"
               type="password"
               required
               autoComplete="current-password"
@@ -128,8 +136,13 @@ function AdminLoginInner() {
 
           {showTotpInput ? (
             <div>
-              <label className="flex items-center justify-between text-xs font-semibold text-slate-700">
-                <span>2FA Authenticator Code</span>
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="admin-login-totp"
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  2FA Authenticator Code
+                </label>
                 {!totpRequired && (
                   <button
                     type="button"
@@ -142,10 +155,11 @@ function AdminLoginInner() {
                     Hide
                   </button>
                 )}
-              </label>
+              </div>
               <div className="relative mt-1">
                 <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
+                  id="admin-login-totp"
                   ref={totpInputRef}
                   type="text"
                   inputMode="numeric"

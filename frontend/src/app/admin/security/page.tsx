@@ -223,7 +223,7 @@ export default function AdminSecurityPage() {
 
   const copySecret = () => {
     if (!setupData) return;
-    navigator.clipboard?.writeText(setupData.secret);
+    void navigator.clipboard?.writeText(setupData.secret).catch(() => undefined);
     setCopiedSecret(true);
     setTimeout(() => setCopiedSecret(false), 1800);
   };
@@ -368,10 +368,14 @@ export default function AdminSecurityPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label
+                    htmlFor="totp-enable-code"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
                     Enter 6-Digit Verification Code
                   </label>
                   <input
+                    id="totp-enable-code"
                     type="text"
                     inputMode="numeric"
                     required
@@ -436,10 +440,14 @@ export default function AdminSecurityPage() {
                   className="grid grid-cols-1 gap-4 rounded-xl border border-rose-200 bg-rose-50/40 p-4 sm:grid-cols-2"
                 >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">
+                    <label
+                      htmlFor="totp-disable-password"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
                       Current Password
                     </label>
                     <input
+                      id="totp-disable-password"
                       type="password"
                       required
                       value={disablePassword}
@@ -448,10 +456,14 @@ export default function AdminSecurityPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">
+                    <label
+                      htmlFor="totp-disable-code"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
                       Live 6-Digit 2FA Code
                     </label>
                     <input
+                      id="totp-disable-code"
                       type="text"
                       inputMode="numeric"
                       required
@@ -521,10 +533,14 @@ export default function AdminSecurityPage() {
             className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3"
           >
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="admin-current-password"
+                className="block text-xs font-semibold text-slate-700"
+              >
                 Current Password
               </label>
               <input
+                id="admin-current-password"
                 type="password"
                 required
                 autoComplete="current-password"
@@ -534,10 +550,14 @@ export default function AdminSecurityPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="admin-new-password"
+                className="block text-xs font-semibold text-slate-700"
+              >
                 New Password (min 12 chars)
               </label>
               <input
+                id="admin-new-password"
                 type="password"
                 required
                 minLength={12}
@@ -548,10 +568,14 @@ export default function AdminSecurityPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="admin-confirm-password"
+                className="block text-xs font-semibold text-slate-700"
+              >
                 Confirm New Password
               </label>
               <input
+                id="admin-confirm-password"
                 type="password"
                 required
                 minLength={12}
