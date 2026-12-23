@@ -38,8 +38,8 @@ app:
     session-secret: ${ADMIN_SESSION_SECRET:yuexi-local-dev-session-secret-change-in-prod}
     cookie-secure: ${COOKIE_SECURE:false}
     session-ttl-hours: 8
-    bootstrap-admin-email: ${ADMIN_BOOTSTRAP_EMAIL:curator@yuexiatelier.com}
-    bootstrap-admin-password: ${ADMIN_BOOTSTRAP_PASSWORD:YuexiJade2026!}
+    bootstrap-admin-email: ${ADMIN_BOOTSTRAP_EMAIL:}
+    bootstrap-admin-password: ${ADMIN_BOOTSTRAP_PASSWORD:}
   media:
     provider: ${MEDIA_PROVIDER:cloudflare}
     r2-public-base-url: ${CF_R2_PUBLIC_BASE_URL:https://media.yuexiatelier.com}
