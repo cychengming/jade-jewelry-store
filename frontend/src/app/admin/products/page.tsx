@@ -194,60 +194,150 @@ function AdminProductsInner() {
     setCertNotice("");
   };
 
-  const simulateCloudflareStreamUpload = (fileName?: string) => {
-    if (!editing || videoUploading) return;
+  const handleVideoUpload = async (file: File | undefined) => {
+    if (!file || !editing || videoUploading) return;
+    if (file.size > 200 * 1024 * 1024) {
+      setVideoProgress(0);
+      setVideoStage("Error: Video exceeds 200 MB limit.");
+      return;
+    }
+
     setVideoUploading(true);
-    setVideoProgress(12);
-    setVideoStage(
-      "1/3 Requesting one-time Direct Creator Upload URL from Cloudflare Stream..."
-    );
+    setVideoProgress(8);
+    setVideoStage("1/3 Requesting Direct Creator Upload URL...");
 
-    window.setTimeout(() => {
-      setVideoProgress(54);
-      setVideoStage(
-        `2/3 Uploading ${fileName || "jade_daylight_4k.mov"} directly from browser to Cloudflare Stream...`
-      );
-    }, 650);
+    const primaryImg =
+      editing.media.find((m) => m.mediaType === "IMAGE")?.thumbnailUrl ||
+      "/images/bangle-imperial.jpg";
 
-    window.setTimeout(() => {
-      setVideoProgress(88);
-      setVideoStage(
-        "3/3 Transcoding adaptive HLS & awaiting signed webhook..."
-      );
-    }, 1350);
+    try {
+      const initRes = await fetch("/api/admin/media/video-upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ maxDurationSeconds: 180 }),
+      });
 
-    window.setTimeout(() => {
-      setVideoProgress(100);
-      setVideoStage("Webhook verified: Video status READY (1080p HLS)");
-      setVideoUploading(false);
+      if (!initRes.ok) {
+        const errData = (await initRes.json().catch(() => ({}))) as {
+          detail?: string;
+          error?: string;
+        };
+        throw new Error(
+          errData.detail ||
+            errData.error ||
+            "Failed to request Cloudflare Stream upload URL."
+        );
+      }
 
-      const primaryImg =
-        editing.media.find((m) => m.mediaType === "IMAGE")?.thumbnailUrl ||
-        "/images/bangle-imperial.jpg";
-      const newVideo = {
-        id: `med-vid-${Date.now()}`,
-        mediaType: "VIDEO" as const,
-        providerId: `cf-stream-${Math.random().toString(16).slice(2, 10)}`,
-        playbackUrl: primaryImg,
-        thumbnailUrl: primaryImg,
-        status: "READY" as const,
-        durationSeconds: 22,
-        captionEn: `Studio 360° Intro Video (${fileName || "daylight.mov"})`,
-        captionZh: "自然光 360° 实拍品鉴视频",
-        sortOrder: 0,
+      const ticket = (await initRes.json()) as {
+        mode: string;
+        providerId: string;
+        uploadUrl: string | null;
+        publicUrl: string;
+        thumbnailUrl: string | null;
       };
 
-      setEditing((prev) => {
-        if (!prev) return prev;
-        const withoutOldVideo = prev.media.filter(
-          (m) => m.mediaType !== "VIDEO"
+      if (ticket.mode === "CLOUDFLARE_STREAM" && ticket.uploadUrl) {
+        setVideoProgress(12);
+        setVideoStage(
+          `2/3 Uploading ${file.name} directly from browser to Cloudflare Stream...`
         );
-        return {
-          ...prev,
-          media: [newVideo, ...withoutOldVideo],
+
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", ticket.uploadUrl!);
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable && evt.total > 0) {
+              const pct = Math.min(95, Math.max(12, Math.round((evt.loaded / evt.total) * 83) + 12));
+              setVideoProgress(pct);
+            }
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve();
+            } else {
+              reject(
+                new Error(
+                  `Cloudflare Stream upload failed with HTTP ${xhr.status}.`
+                )
+              );
+            }
+          };
+          xhr.onerror = () =>
+            reject(new Error("Network error uploading video to Cloudflare Stream."));
+
+          const formData = new FormData();
+          formData.append("file", file);
+          xhr.send(formData);
+        });
+
+        setVideoProgress(100);
+        setVideoStage(
+          "Uploaded to Cloudflare Stream — transcoding 1080p HLS (webhook will mark READY)."
+        );
+
+        const newVideo = {
+          id: `med-vid-${Date.now()}`,
+          mediaType: "VIDEO" as const,
+          providerId: ticket.providerId,
+          playbackUrl: ticket.publicUrl,
+          thumbnailUrl: ticket.thumbnailUrl || primaryImg,
+          status: "UPLOADING" as const,
+          durationSeconds: 22,
+          captionEn: `Studio 360° Intro Video (${file.name})`,
+          captionZh: "自然光 360° 实拍品鉴视频",
+          sortOrder: 0,
         };
-      });
-    }, 2100);
+
+        setEditing((prev) => {
+          if (!prev) return prev;
+          const withoutOldVideo = prev.media.filter(
+            (m) => m.mediaType !== "VIDEO"
+          );
+          return {
+            ...prev,
+            media: [newVideo, ...withoutOldVideo],
+          };
+        });
+      } else {
+        setVideoProgress(100);
+        setVideoStage(
+          "Cloudflare Stream not configured — attached local daylight preview."
+        );
+
+        const newVideo = {
+          id: `med-vid-${Date.now()}`,
+          mediaType: "VIDEO" as const,
+          providerId: ticket.providerId,
+          playbackUrl: primaryImg,
+          thumbnailUrl: primaryImg,
+          status: "READY" as const,
+          durationSeconds: 22,
+          captionEn: `Studio 360° Intro Video (${file.name})`,
+          captionZh: "自然光 360° 实拍品鉴视频",
+          sortOrder: 0,
+        };
+
+        setEditing((prev) => {
+          if (!prev) return prev;
+          const withoutOldVideo = prev.media.filter(
+            (m) => m.mediaType !== "VIDEO"
+          );
+          return {
+            ...prev,
+            media: [newVideo, ...withoutOldVideo],
+          };
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to upload intro video.";
+      setVideoProgress(0);
+      setVideoStage(`Error: ${msg}`);
+    } finally {
+      setVideoUploading(false);
+    }
   };
 
   const handleLocalImageUpload = async (
@@ -255,9 +345,55 @@ function AdminProductsInner() {
     target: "PRODUCT" | "CERT"
   ) => {
     if (!file || !editing) return;
+    const setTargetNotice = target === "CERT" ? setCertNotice : setImageNotice;
     try {
       const mode = target === "CERT" ? "CERTIFICATE_4_3" : "PRODUCT_SQUARE";
       const normalized = await normalizeUploadedImage(file, mode);
+
+      setTargetNotice("Requesting Cloudflare R2 upload URL...");
+      const initRes = await fetch("/api/admin/media/image-upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          folder: target === "CERT" ? "certificates" : "products",
+          contentType: normalized.contentType,
+          contentLengthBytes: normalized.blob.size,
+        }),
+      });
+
+      if (!initRes.ok) {
+        const errData = (await initRes.json().catch(() => ({}))) as {
+          detail?: string;
+          error?: string;
+        };
+        throw new Error(
+          errData.detail || errData.error || "Unable to initialize image upload."
+        );
+      }
+
+      const ticket = (await initRes.json()) as {
+        mode: string;
+        providerId: string;
+        uploadUrl: string | null;
+        publicUrl: string;
+      };
+
+      let finalUrl = normalized.dataUrl;
+      let usedR2 = false;
+      if (ticket.mode === "CLOUDFLARE_R2" && ticket.uploadUrl) {
+        setTargetNotice("Uploading normalized image directly to Cloudflare R2...");
+        const putRes = await fetch(ticket.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": normalized.contentType },
+          body: normalized.blob,
+        });
+        if (!putRes.ok) {
+          throw new Error(`Cloudflare R2 upload failed (HTTP ${putRes.status}).`);
+        }
+        finalUrl = ticket.publicUrl;
+        usedR2 = true;
+      }
 
       if (target === "CERT") {
         setEditing((prev) =>
@@ -266,13 +402,15 @@ function AdminProductsInner() {
                 ...prev,
                 certificate: {
                   ...prev.certificate,
-                  imageUrl: normalized.dataUrl,
+                  imageUrl: finalUrl,
                 },
               }
             : prev
         );
         setCertNotice(
-          `Auto-unified ${normalized.originalWidth}×${normalized.originalHeight} → ${normalized.width}×${normalized.height} (4:3 · ${normalized.sizeKb} KB)`
+          usedR2
+            ? `Uploaded to Cloudflare R2 CDN (${normalized.width}×${normalized.height} · ${normalized.sizeKb} KB)`
+            : `Auto-unified ${normalized.originalWidth}×${normalized.originalHeight} → ${normalized.width}×${normalized.height} · Stored inline (configure Cloudflare R2 for CDN)`
         );
       } else {
         setEditing((prev) => {
@@ -283,17 +421,18 @@ function AdminProductsInner() {
           const newImg = {
             id: `med-img-${Date.now()}`,
             mediaType: "IMAGE" as const,
-            providerId: `r2/uploads/${file.name.replace(/\.[^.]+$/, "")}_1024x1024.jpg`,
-            playbackUrl: normalized.dataUrl,
-            thumbnailUrl: normalized.dataUrl,
+            providerId: ticket.providerId,
+            playbackUrl: finalUrl,
+            thumbnailUrl: finalUrl,
             status: "READY" as const,
             captionEn: `${file.name} (1024×1024 1:1)`,
             captionZh: "标准 1:1 实拍图",
             sortOrder: existingImages.length + 1,
           };
-          // Put uploaded image as primary if only default sample image was present on a new item
           const nextMedia =
-            isNew && existingImages.length === 1 && existingImages[0].providerId.startsWith("r2/products/")
+            isNew &&
+            existingImages.length === 1 &&
+            existingImages[0].providerId.startsWith("r2/products/")
               ? [
                   ...prev.media.filter((m) => m.mediaType === "VIDEO"),
                   { ...newImg, sortOrder: 1 },
@@ -305,17 +444,15 @@ function AdminProductsInner() {
           };
         });
         setImageNotice(
-          `Auto-cropped ${normalized.originalWidth}×${normalized.originalHeight} → ${normalized.width}×${normalized.height} (1:1 square · ${normalized.sizeKb} KB)`
+          usedR2
+            ? `Uploaded to Cloudflare R2 CDN (${normalized.width}×${normalized.height} · ${normalized.sizeKb} KB)`
+            : `Auto-cropped ${normalized.originalWidth}×${normalized.originalHeight} → ${normalized.width}×${normalized.height} · Stored inline (configure Cloudflare R2 for CDN)`
         );
       }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Unable to process image.";
-      if (target === "CERT") {
-        setCertNotice(`Error: ${msg}`);
-      } else {
-        setImageNotice(`Error: ${msg}`);
-      }
+      setTargetNotice(`Error: ${msg}`);
     }
   };
 
@@ -1253,45 +1390,55 @@ function AdminProductsInner() {
                       <Video className="h-4 w-4 text-jade-800" />
                       <span>Intro Video (Cloudflare Stream)</span>
                     </h3>
-                    {editing.media.some((m) => m.mediaType === "VIDEO") && (
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                        HLS READY
-                      </span>
-                    )}
+                    {(() => {
+                      const vid = editing.media.find((m) => m.mediaType === "VIDEO");
+                      if (!vid) return null;
+                      if (vid.status === "UPLOADING") {
+                        return (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            TRANSCODING
+                          </span>
+                        );
+                      }
+                      if (vid.status === "FAILED") {
+                        return (
+                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                            FAILED
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                          HLS READY
+                        </span>
+                      );
+                    })()}
                   </div>
                   <p className="mt-1 text-[11px] text-slate-600">
-                    Direct browser upload via signed Stream URL (50–300MB .mov /
-                    .mp4 bypasses Spring Boot memory).
+                    Direct browser upload via signed Stream URL (up to 200 MB .mov /
+                    .mp4 / .webm bypasses Spring Boot memory).
                   </p>
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-jade-900 px-3 py-2 text-xs font-medium text-white hover:bg-jade-800">
                       <UploadCloud className="h-3.5 w-3.5" />
-                      <span>Choose .mov / .mp4</span>
+                      <span>
+                        {videoUploading ? "Uploading..." : "Upload .mov / .mp4"}
+                      </span>
                       <input
                         type="file"
-                        accept="video/*"
+                        disabled={videoUploading}
+                        accept="video/mp4,video/quicktime,video/webm"
                         className="hidden"
-                        onChange={(e) =>
-                          simulateCloudflareStreamUpload(
-                            e.target.files?.[0]?.name
-                          )
-                        }
+                        onChange={(e) => {
+                          void handleVideoUpload(e.target.files?.[0]);
+                          e.target.value = "";
+                        }}
                       />
                     </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        simulateCloudflareStreamUpload("daylight_360_jade.mov")
-                      }
-                      disabled={videoUploading}
-                      className="rounded-lg border border-jade-900/20 bg-white px-3 py-2 text-xs font-medium text-jade-900 hover:bg-jade-50 disabled:opacity-50 cursor-pointer"
-                    >
-                      Simulate Direct Upload
-                    </button>
                   </div>
 
-                  {(videoUploading || videoProgress > 0) && (
+                  {(videoUploading || videoStage) && (
                     <div className="mt-3 rounded-lg bg-white p-2.5 border border-jade-900/10">
                       <div className="flex justify-between text-[11px] font-medium text-jade-900">
                         <span className="truncate pr-2">{videoStage}</span>

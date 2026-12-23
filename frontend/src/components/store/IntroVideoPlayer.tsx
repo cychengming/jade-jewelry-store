@@ -10,6 +10,8 @@ import {
   Radio,
   Sun,
   Captions,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import { Locale, Product, ProductMedia } from "@/lib/types";
 import { useStore } from "@/context/StoreContext";
@@ -40,8 +42,47 @@ export function IntroVideoPlayer({
 }) {
   const { locale } = useStore();
   const duration = media.durationSeconds ?? 22;
+  const isRealStream = /\.(m3u8|mp4|webm)(\?|$)/i.test(media.playbackUrl);
 
-  // Start paused with sound enabled so the user's click on Play unlocks browser audio immediately
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Adaptive HLS playback setup for real Cloudflare Stream / MP4 URLs
+  useEffect(() => {
+    if (!isRealStream || media.status !== "READY") return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    let hlsInstance: import("hls.js").default | null = null;
+    let cancelled = false;
+
+    if (/\.m3u8(\?|$)/i.test(media.playbackUrl)) {
+      if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = media.playbackUrl;
+      } else {
+        void import("hls.js")
+          .then(({ default: Hls }) => {
+            if (cancelled || !videoRef.current) return;
+            if (Hls.isSupported()) {
+              hlsInstance = new Hls();
+              hlsInstance.loadSource(media.playbackUrl);
+              hlsInstance.attachMedia(videoRef.current);
+            } else {
+              videoRef.current.src = media.playbackUrl;
+            }
+          })
+          .catch(() => undefined);
+      }
+    } else {
+      video.src = media.playbackUrl;
+    }
+
+    return () => {
+      cancelled = true;
+      hlsInstance?.destroy();
+    };
+  }, [isRealStream, media.playbackUrl, media.status]);
+
+  // Seeded showcase fallback state (Ken Burns + Web Speech API narration)
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
@@ -57,7 +98,6 @@ export function IntroVideoPlayer({
     [product, locale]
   );
 
-  // Split narration into display captions synced roughly with elapsed progress
   const captionChunks = useMemo(() => {
     const splitter = locale === "zh" ? /(?<=[。！？])/ : /(?<=[.!?])\s+/;
     return script
@@ -73,19 +113,17 @@ export function IntroVideoPlayer({
     return captionChunks[idx] || captionChunks[0];
   }, [captionChunks, elapsed, duration]);
 
-  // Stop soft pentatonic ambient audio
   const stopAmbientAudio = useCallback(() => {
     if (chimeTimerRef.current !== null) {
       window.clearInterval(chimeTimerRef.current);
       chimeTimerRef.current = null;
     }
     if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
+      void audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
     }
   }, []);
 
-  // Start subtle warm pentatonic studio pluck (very low volume under voice narration)
   const startAmbientAudio = useCallback(() => {
     stopAmbientAudio();
     if (typeof window === "undefined") return;
@@ -98,7 +136,6 @@ export function IntroVideoPlayer({
     try {
       const ctx = new AudioCtx();
       audioCtxRef.current = ctx;
-      // Gentle Chinese pentatonic scale (C5, D5, E5, G5, A5, G5, E5, D5)
       const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 783.99, 659.25, 587.33];
       let step = 0;
 
@@ -128,7 +165,6 @@ export function IntroVideoPlayer({
     }
   }, [stopAmbientAudio]);
 
-  // Stop Web Speech narration
   const stopSpeech = useCallback(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -136,7 +172,6 @@ export function IntroVideoPlayer({
     setIsSpeaking(false);
   }, []);
 
-  // Speak curator narration in active EN/ZH language
   const startSpeech = useCallback(
     (textToSpeak: string, targetLocale: Locale) => {
       if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -178,7 +213,6 @@ export function IntroVideoPlayer({
     []
   );
 
-  // Stop all audio when component unmounts or product/media changes
   useEffect(() => {
     return () => {
       stopSpeech();
@@ -186,16 +220,14 @@ export function IntroVideoPlayer({
     };
   }, [stopSpeech, stopAmbientAudio, media.id]);
 
-  // If locale switches while playing with sound on, switch voice narration language seamlessly
   useEffect(() => {
-    if (playing && !muted) {
+    if (!isRealStream && playing && !muted) {
       startSpeech(script, locale);
     }
-  }, [locale, script, playing, muted, startSpeech]);
+  }, [isRealStream, locale, script, playing, muted, startSpeech]);
 
-  // Visual playback timer
   useEffect(() => {
-    if (!playing) return;
+    if (isRealStream || !playing) return;
     const timer = window.setInterval(() => {
       setElapsed((prev) => {
         if (prev + 0.25 >= duration) {
@@ -205,8 +237,76 @@ export function IntroVideoPlayer({
       });
     }, 250);
     return () => window.clearInterval(timer);
-  }, [playing, duration]);
+  }, [isRealStream, playing, duration]);
 
+  // Branch A: Real Cloudflare Stream Adaptive HLS / Direct Video
+  if (isRealStream) {
+    if (media.status === "UPLOADING") {
+      return (
+        <div className="relative aspect-square w-full overflow-hidden rounded-2xl border border-stone-warm bg-jade-950 shadow-sm">
+          <img
+            src={media.thumbnailUrl}
+            alt={media.captionEn || "Video transcoding"}
+            className="absolute inset-0 h-full w-full object-cover opacity-50"
+          />
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/45 p-6 text-center text-white">
+            <Loader2 className="h-9 w-9 animate-spin text-gold-200" />
+            <div className="text-sm font-semibold">
+              {locale === "en"
+                ? "Transcoding 1080p HLS on Cloudflare Stream..."
+                : "Cloudflare Stream 正在转码高清品鉴视频..."}
+            </div>
+            <p className="max-w-xs text-xs text-white/75">
+              {locale === "en"
+                ? "Adaptive streaming will appear automatically once transcoding finishes."
+                : "转码完成后将自动切换为流畅自适应高清播放。"}
+            </p>
+          </div>
+        </div>
+      );
+    }
+
+    if (media.status === "FAILED") {
+      return (
+        <div className="relative aspect-square w-full overflow-hidden rounded-2xl border border-rose-200 bg-jade-950 shadow-sm">
+          <img
+            src={media.thumbnailUrl}
+            alt={media.captionEn || "Video unavailable"}
+            className="absolute inset-0 h-full w-full object-cover opacity-40"
+          />
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/55 p-6 text-center text-white">
+            <AlertCircle className="h-8 w-8 text-rose-400" />
+            <div className="text-sm font-semibold">
+              {locale === "en"
+                ? "Video processing failed"
+                : "视频转码失败，请重新上传"}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="relative aspect-square w-full overflow-hidden rounded-2xl border border-stone-warm bg-black shadow-sm">
+        <video
+          ref={videoRef}
+          controls
+          playsInline
+          preload="metadata"
+          poster={media.thumbnailUrl}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+        <div className="pointer-events-none absolute left-3.5 top-3.5 flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 px-3 py-1 text-[11px] font-medium text-white backdrop-blur-xs">
+            <Radio className="h-3 w-3 text-emerald-400" />
+            <span>Cloudflare Stream · Adaptive HLS</span>
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  // Branch B: Curated Seeded Showcase (Ken Burns + Bilingual Voice Narration)
   const handleTogglePlay = () => {
     if (playing) {
       setPlaying(false);

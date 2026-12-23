@@ -42,8 +42,14 @@ app:
     bootstrap-admin-password: ${ADMIN_BOOTSTRAP_PASSWORD:}
   media:
     provider: ${MEDIA_PROVIDER:cloudflare}
+    account-id: ${CF_ACCOUNT_ID:}
+    r2-bucket: ${CF_R2_BUCKET:}
+    r2-access-key-id: ${CF_R2_ACCESS_KEY_ID:}
+    r2-secret-access-key: ${CF_R2_SECRET_ACCESS_KEY:}
     r2-public-base-url: ${CF_R2_PUBLIC_BASE_URL:https://media.yuexiatelier.com}
+    stream-api-token: ${CF_STREAM_API_TOKEN:}
     stream-customer-subdomain: ${CF_STREAM_SUBDOMAIN:https://customer-demo.cloudflarestream.com}
+    stream-webhook-secret: ${CF_STREAM_WEBHOOK_SECRET:}
   payments:
     provider: ${PAYMENT_PROVIDER:airwallex}
     sandbox-mode: ${AIRWALLEX_SANDBOX_MODE:true}

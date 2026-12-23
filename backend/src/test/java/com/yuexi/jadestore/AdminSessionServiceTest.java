@@ -20,7 +20,7 @@ class AdminSessionServiceTest {
                         "curator@yuexiatelier.com",
                         "TestPass123!"
                 ),
-                new AppProperties.Media("cloudflare", "https://media.example.com", "https://stream.example.com"),
+                AppProperties.Media.defaults("https://media.example.com", "https://stream.example.com"),
                 AppProperties.Payments.defaults("airwallex")
         );
         return new AdminSessionService(props);

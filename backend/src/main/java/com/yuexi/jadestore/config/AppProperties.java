@@ -23,9 +23,19 @@ public record AppProperties(
 
     public record Media(
             String provider,
+            String accountId,
+            String r2Bucket,
+            String r2AccessKeyId,
+            String r2SecretAccessKey,
             String r2PublicBaseUrl,
-            String streamCustomerSubdomain
-    ) {}
+            String streamApiToken,
+            String streamCustomerSubdomain,
+            String streamWebhookSecret
+    ) {
+        public static Media defaults(String r2PublicBaseUrl, String streamCustomerSubdomain) {
+            return new Media("cloudflare", "", "", "", "", r2PublicBaseUrl, "", streamCustomerSubdomain, "");
+        }
+    }
 
     public record Payments(
             String provider,

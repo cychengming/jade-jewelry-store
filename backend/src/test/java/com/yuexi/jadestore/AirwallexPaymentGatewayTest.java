@@ -17,7 +17,7 @@ class AirwallexPaymentGatewayTest {
             new AppProperties(
                     new AppProperties.Cors(List.of("http://localhost:3000")),
                     new AppProperties.Security("secret", false, 8, "a@b.com", "pw"),
-                    new AppProperties.Media("cloudflare", "https://media.example.com", "https://stream.example.com"),
+                    AppProperties.Media.defaults("https://media.example.com", "https://stream.example.com"),
                     new AppProperties.Payments(
                             "airwallex",
                             true,
