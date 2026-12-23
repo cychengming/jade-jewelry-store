@@ -181,6 +181,7 @@ jobs:
           region: ${{ env.GCP_REGION }}
           image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/backend:${{ steps.release.outputs.image_tag }}
           flags: >-
+            --allow-unauthenticated
             --service-account=jade-store-run@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --add-cloudsql-instances=${{ env.CLOUD_SQL_CONNECTION_NAME }}
             --cpu=1
@@ -240,6 +241,7 @@ jobs:
           image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/frontend:${{ steps.release.outputs.image_tag }}
           flags: >-
             --allow-unauthenticated
+            --service-account=jade-store-run@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --port=3000
             --cpu=1
             --memory=512Mi
