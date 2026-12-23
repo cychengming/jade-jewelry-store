@@ -1,0 +1,266 @@
+name: Deploy to Cloud Run
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Semantic version release tag created by Release Please (e.g. v0.2.0)"
+        required: true
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify release tag is valid and on main
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '${RELEASE_TAG}' must follow semver format vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          git fetch origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Release tag must point to a commit merged into main."
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Install Maven distribution
+        uses: ./.github/actions/install-maven-distribution
+        with:
+          working-directory: backend
+
+      - name: Verify Backend
+        working-directory: backend
+        run: ./mvnw -B -ntp verify
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Verify Frontend
+        working-directory: frontend
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          BACKEND_API_URL: http://127.0.0.1:8080
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+  build-and-deploy:
+    needs: verify
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.GCP_CLOUD_RUN_DEPLOY_ENABLED == 'true' }}
+    concurrency:
+      group: deploy-cloud-run-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'asia-southeast1' }}
+      AR_REPO: ${{ vars.AR_REPO || 'jade-jewelry-store' }}
+      CLOUD_SQL_CONNECTION_NAME: ${{ vars.CLOUD_SQL_CONNECTION_NAME }}
+      BACKEND_SERVICE_NAME: jade-store-backend
+      FRONTEND_SERVICE_NAME: jade-store-frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate required GCP variables
+        shell: bash
+        run: |
+          if [ -z "${GCP_PROJECT_ID}" ] || [ -z "${CLOUD_SQL_CONNECTION_NAME}" ]; then
+            echo "::error::Set GCP_PROJECT_ID and CLOUD_SQL_CONNECTION_NAME repository variables before deploying."
+            exit 1
+          fi
+
+      - id: auth
+        name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - id: release
+        name: Resolve release tags
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}"
+          RELEASE_VERSION="${INPUT_RELEASE_TAG:-}"
+          if [ -z "${RELEASE_VERSION}" ] && [ "${REF_TYPE}" = "tag" ]; then
+            RELEASE_VERSION="${REF_NAME}"
+          fi
+          if [ -n "${RELEASE_VERSION}" ]; then
+            VERSION="${RELEASE_VERSION}"
+            IMAGE_TAG="${RELEASE_VERSION}"
+            {
+              echo "version=${VERSION}"
+              echo "image_tag=${IMAGE_TAG}"
+              echo "backend_tags<<EOF"
+              echo "${BASE}/backend:${VERSION}"
+              echo "${BASE}/backend:${COMMIT_SHA}"
+              echo "${BASE}/backend:latest"
+              echo "EOF"
+              echo "frontend_tags<<EOF"
+              echo "${BASE}/frontend:${VERSION}"
+              echo "${BASE}/frontend:${COMMIT_SHA}"
+              echo "${BASE}/frontend:latest"
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+          else
+            VERSION="sha-${COMMIT_SHA:0:7}"
+            IMAGE_TAG="${COMMIT_SHA}"
+            {
+              echo "version=${VERSION}"
+              echo "image_tag=${IMAGE_TAG}"
+              echo "backend_tags<<EOF"
+              echo "${BASE}/backend:${COMMIT_SHA}"
+              echo "${BASE}/backend:latest"
+              echo "EOF"
+              echo "frontend_tags<<EOF"
+              echo "${BASE}/frontend:${COMMIT_SHA}"
+              echo "${BASE}/frontend:latest"
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./backend
+          push: true
+          tags: ${{ steps.release.outputs.backend_tags }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - id: deploy-backend
+        name: Deploy backend to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@251330ba9a8a34bfbc1622895f42e1d53fd14522 # v2
+        with:
+          service: ${{ env.BACKEND_SERVICE_NAME }}
+          region: ${{ env.GCP_REGION }}
+          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/backend:${{ steps.release.outputs.image_tag }}
+          flags: >-
+            --service-account=jade-store-run@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+            --add-cloudsql-instances=${{ env.CLOUD_SQL_CONNECTION_NAME }}
+            --cpu=1
+            --memory=1Gi
+            --min-instances=0
+            --max-instances=3
+            --cpu-throttling
+          secrets: |
+            DATABASE_PASSWORD=jade-db-password:latest
+            ADMIN_SESSION_SECRET=jade-admin-session-secret:latest
+            AIRWALLEX_CLIENT_ID=jade-airwallex-client-id:latest
+            AIRWALLEX_API_KEY=jade-airwallex-api-key:latest
+            AIRWALLEX_WEBHOOK_SECRET=jade-airwallex-webhook-secret:latest
+          env_vars: |
+            DATABASE_URL=jdbc:postgresql:///jade_store?cloudSqlInstance=${{ env.CLOUD_SQL_CONNECTION_NAME }}&socketFactory=com.google.cloud.sql.postgres.SocketFactory
+            DATABASE_USER=jade_user
+            COOKIE_SECURE=true
+            CORS_ALLOWED_ORIGINS=${{ vars.FRONTEND_PUBLIC_URL || 'https://yuexiatelier.com' }}
+            FRONTEND_BASE_URL=${{ vars.FRONTEND_PUBLIC_URL || 'https://yuexiatelier.com' }}
+            AIRWALLEX_SANDBOX_MODE=${{ vars.AIRWALLEX_SANDBOX_MODE || 'true' }}
+            AIRWALLEX_API_BASE_URL=${{ vars.AIRWALLEX_API_BASE_URL || 'https://api-demo.airwallex.com' }}
+            AIRWALLEX_CHECKOUT_BASE_URL=${{ vars.AIRWALLEX_CHECKOUT_BASE_URL || 'https://checkout-demo.airwallex.com' }}
+            CF_R2_PUBLIC_BASE_URL=${{ vars.CF_R2_PUBLIC_BASE_URL || 'https://media.yuexiatelier.com' }}
+            CF_STREAM_SUBDOMAIN=${{ vars.CF_STREAM_SUBDOMAIN || 'https://customer-demo.cloudflarestream.com' }}
+
+      - name: Verify backend readiness probe
+        env:
+          BACKEND_URL: ${{ steps.deploy-backend.outputs.url }}
+        run: |
+          for attempt in $(seq 1 12); do
+            if curl -fsS "${BACKEND_URL}/actuator/health/readiness"; then
+              echo ""
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Backend readiness check failed for ${BACKEND_URL}" >&2
+          exit 1
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./frontend
+          push: true
+          tags: ${{ steps.release.outputs.frontend_tags }}
+          build-args: |
+            BACKEND_API_URL=${{ steps.deploy-backend.outputs.url }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+      - id: deploy-frontend
+        name: Deploy frontend to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@251330ba9a8a34bfbc1622895f42e1d53fd14522 # v2
+        with:
+          service: ${{ env.FRONTEND_SERVICE_NAME }}
+          region: ${{ env.GCP_REGION }}
+          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/frontend:${{ steps.release.outputs.image_tag }}
+          flags: >-
+            --allow-unauthenticated
+            --port=3000
+            --cpu=1
+            --memory=512Mi
+            --min-instances=0
+            --max-instances=3
+            --cpu-throttling
+          secrets: |
+            ADMIN_SESSION_SECRET=jade-admin-session-secret:latest
+          env_vars: |
+            BACKEND_API_URL=${{ steps.deploy-backend.outputs.url }}
+
+      - name: Verify frontend HTTP 200
+        env:
+          FRONTEND_URL: ${{ steps.deploy-frontend.outputs.url }}
+        run: |
+          for attempt in $(seq 1 10); do
+            if curl -fsS -o /dev/null "${FRONTEND_URL}/"; then
+              echo "Frontend is live at ${FRONTEND_URL}"
+              exit 0
+            fi
+            sleep 4
+          done
+          echo "Frontend health check failed for ${FRONTEND_URL}" >&2
+          exit 1

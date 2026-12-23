@@ -1,4 +1,6 @@
-# Phase 1 local stack orchestration (PostgreSQL + Spring Boot API + Next.js Frontend)
+# Local stack orchestration (PostgreSQL 16 + Spring Boot 4.1.2 API + Next.js 15 Frontend)
+# Run DB only:         docker compose up -d postgres
+# Run full containers: docker compose --profile full up --build
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,9 +9,62 @@ services:
       POSTGRES_USER: jade_user
       POSTGRES_PASSWORD: jade_dev_password
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jade_user -d jade_store"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    profiles: ["full"]
+    build:
+      context: ./backend
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    environment:
+      PORT: 8080
+      DATABASE_URL: jdbc:postgresql://postgres:5432/jade_store
+      DATABASE_USER: jade_user
+      DATABASE_PASSWORD: jade_dev_password
+      COOKIE_SECURE: "false"
+      CORS_ALLOWED_ORIGINS: http://localhost:3000
+      FRONTEND_BASE_URL: http://localhost:3000
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-yuexi-local-dev-session-secret-change-in-prod}
+      AIRWALLEX_SANDBOX_MODE: "true"
+      AIRWALLEX_CLIENT_ID: ${AIRWALLEX_CLIENT_ID:-}
+      AIRWALLEX_API_KEY: ${AIRWALLEX_API_KEY:-}
+      AIRWALLEX_WEBHOOK_SECRET: ${AIRWALLEX_WEBHOOK_SECRET:-whsec_yuexi_local_dev_secret_change_in_prod}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    restart: unless-stopped
+
+  frontend:
+    profiles: ["full"]
+    build:
+      context: ./frontend
+      args:
+        BACKEND_API_URL: http://backend:8080
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      PORT: 3000
+      BACKEND_API_URL: http://backend:8080
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:-yuexi-local-dev-session-secret-change-in-prod}
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   pgdata:
