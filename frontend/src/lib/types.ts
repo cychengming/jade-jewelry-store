@@ -177,7 +177,7 @@ export interface AuditLogEntry {
   id: string;
   adminEmail: string;
   action: string;
-  entityType: "PRODUCT" | "ORDER" | "SHIPPING" | "CONTACT" | "MEDIA";
+  entityType: "PRODUCT" | "ORDER" | "SHIPPING" | "CONTACT" | "MEDIA" | "ADMIN";
   entityId: string;
   summary: string;
   createdAt: string;

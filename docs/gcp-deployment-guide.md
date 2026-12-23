@@ -154,3 +154,28 @@ In **GitHub → `cychengming/jade-jewelry-store` → Settings → Secrets and va
    - Build & push `backend` image → deploy `jade-store-backend` → poll `/actuator/health/readiness`.
    - Build & push `frontend` image (wired to the live backend URL) → deploy `jade-store-frontend` → verify HTTP 200.
 3. Going forward, merging any **Release Please** PR automatically tags `vX.Y.Z` and deploys both services.
+
+---
+
+## Step 9: Bootstrap Your First Admin Account (One-Time)
+
+The application fails closed when `admin_users` is empty — no default credentials exist in source code. On first deploy, set the temporary bootstrap environment variables on `jade-store-backend` in Cloud Shell so `AdminBootstrapRunner` inserts your BCrypt-12 account into Cloud SQL `admin_users`:
+
+```bash
+gcloud run services update jade-store-backend \
+  --region="$GCP_REGION" \
+  --project="$GCP_PROJECT_ID" \
+  --update-env-vars="ADMIN_BOOTSTRAP_EMAIL=your-real-email@example.com,ADMIN_BOOTSTRAP_PASSWORD=YourStrong12PlusCharPassword!"
+```
+
+Then immediately:
+1. Sign in at `/admin/login` with your new email and password.
+2. Open **Security & 2FA** (`/admin/security`) and enroll **TOTP Two-Factor Authentication** (Google Authenticator / 1Password / Authy).
+3. Remove the temporary bootstrap environment variables from Cloud Run (your account is now permanently stored in PostgreSQL):
+
+```bash
+gcloud run services update jade-store-backend \
+  --region="$GCP_REGION" \
+  --project="$GCP_PROJECT_ID" \
+  --remove-env-vars="ADMIN_BOOTSTRAP_EMAIL,ADMIN_BOOTSTRAP_PASSWORD"
+```
