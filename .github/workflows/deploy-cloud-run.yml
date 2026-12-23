@@ -87,6 +87,7 @@ jobs:
       GCP_REGION: ${{ vars.GCP_REGION || 'asia-southeast1' }}
       AR_REPO: ${{ vars.AR_REPO || 'jade-jewelry-store' }}
       CLOUD_SQL_CONNECTION_NAME: ${{ vars.CLOUD_SQL_CONNECTION_NAME }}
+      DB_PASSWORD_SECRET: ${{ vars.DB_PASSWORD_SECRET }}
       BACKEND_SERVICE_NAME: jade-store-backend
       FRONTEND_SERVICE_NAME: jade-store-frontend
     steps:
@@ -95,8 +96,8 @@ jobs:
       - name: Validate required GCP variables
         shell: bash
         run: |
-          if [ -z "${GCP_PROJECT_ID}" ] || [ -z "${CLOUD_SQL_CONNECTION_NAME}" ]; then
-            echo "::error::Set GCP_PROJECT_ID and CLOUD_SQL_CONNECTION_NAME repository variables before deploying."
+          if [ -z "${GCP_PROJECT_ID}" ] || [ -z "${CLOUD_SQL_CONNECTION_NAME}" ] || [ -z "${DB_PASSWORD_SECRET}" ]; then
+            echo "::error::Set GCP_PROJECT_ID, CLOUD_SQL_CONNECTION_NAME and DB_PASSWORD_SECRET repository variables before deploying."
             exit 1
           fi
 
@@ -190,7 +191,7 @@ jobs:
             --max-instances=3
             --cpu-throttling
           secrets: |
-            DATABASE_PASSWORD=jade-store-micro-db-password:latest
+            DATABASE_PASSWORD=${{ env.DB_PASSWORD_SECRET }}:latest
             ADMIN_SESSION_SECRET=jade-admin-session-secret:latest
             AIRWALLEX_CLIENT_ID=jade-airwallex-client-id:latest
             AIRWALLEX_API_KEY=jade-airwallex-api-key:latest
