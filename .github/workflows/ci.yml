@@ -59,3 +59,11 @@ jobs:
           NEXT_TELEMETRY_DISABLED: "1"
           BACKEND_API_URL: http://127.0.0.1:8080
         run: npm run build
+
+  verify:
+    name: verify
+    needs: [backend-verify, frontend-verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All CI checks passed
+        run: echo "Backend and Frontend verification passed."
