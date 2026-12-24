@@ -179,3 +179,51 @@ gcloud run services update jade-store-backend \
   --project="$GCP_PROJECT_ID" \
   --remove-env-vars="ADMIN_BOOTSTRAP_EMAIL,ADMIN_BOOTSTRAP_PASSWORD"
 ```
+
+---
+
+## Step 10: Cloud-Native Operations (Email Outbox, Cloud Scheduler & Admin Host Isolation)
+
+### A. Optional Production Secrets (`deploy-cloud-run.yml` auto-attaches when present)
+
+`.github/workflows/deploy-cloud-run.yml` automatically checks which optional Secret Manager secrets exist in your GCP project and binds them on deploy without failing if some are not yet provisioned:
+
+```bash
+# 1. Transactional Email (Resend)
+printf '%s' "re_your_resend_api_key" | gcloud secrets create jade-resend-api-key --data-file=- --project="$GCP_PROJECT_ID"
+
+# 2. Internal Maintenance Token (shared with Cloud Scheduler)
+export JADE_MAINT_TOKEN="$(openssl rand -hex 32)"
+printf '%s' "$JADE_MAINT_TOKEN" | gcloud secrets create jade-internal-maintenance-token --data-file=- --project="$GCP_PROJECT_ID"
+
+for SECRET in jade-resend-api-key jade-internal-maintenance-token; do
+  gcloud secrets add-iam-policy-binding "$SECRET" \
+    --project="$GCP_PROJECT_ID" \
+    --member="serviceAccount:${RUN_SA}" \
+    --role="roles/secretmanager.secretAccessor"
+done
+```
+
+### B. Cloud Scheduler Job for Scale-to-Zero Lock Expiry & Outbox Retries
+
+Because `jade-store-backend` runs with `--min-instances=0` and `--cpu-throttling`, configure a Cloud Scheduler HTTP job every 5 minutes so expired 30-minute checkout locks, email retries, and rate-limiter pruning run reliably even with zero idle traffic:
+
+```bash
+export BACKEND_URL="$(gcloud run services describe jade-store-backend --region="$GCP_REGION" --project="$GCP_PROJECT_ID" --format='value(status.url)')"
+
+gcloud scheduler jobs create http jade-store-maintenance \
+  --location="$GCP_REGION" \
+  --project="$GCP_PROJECT_ID" \
+  --schedule="*/5 * * * *" \
+  --uri="${BACKEND_URL}/api/internal/maintenance/run" \
+  --http-method=POST \
+  --headers="X-Maintenance-Token=${JADE_MAINT_TOKEN}"
+```
+
+### C. Admin Subdomain Isolation (`ADMIN_ALLOWED_HOSTS`)
+
+Once your custom domains (`yuexiatelier.com` and `studio.yuexiatelier.com` behind Cloudflare Access) are mapped, set the GitHub repository variable:
+
+- `ADMIN_ALLOWED_HOSTS=studio.yuexiatelier.com`
+
+Requests to `/admin/**` or `/api/admin/**` on the public storefront domain will immediately return `404 Not Found`.

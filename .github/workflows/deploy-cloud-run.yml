@@ -174,6 +174,39 @@ jobs:
           cache-from: type=gha,scope=backend
           cache-to: type=gha,scope=backend,mode=max
 
+      - id: optional-secrets
+        name: Resolve optional Secret Manager secrets
+        shell: bash
+        run: |
+          SECRETS=(
+            "DATABASE_PASSWORD=${DB_PASSWORD_SECRET}:latest"
+            "ADMIN_SESSION_SECRET=jade-admin-session-secret:latest"
+            "AIRWALLEX_CLIENT_ID=jade-airwallex-client-id:latest"
+            "AIRWALLEX_API_KEY=jade-airwallex-api-key:latest"
+            "AIRWALLEX_WEBHOOK_SECRET=jade-airwallex-webhook-secret:latest"
+          )
+          OPTIONAL_MAPPINGS=(
+            "CF_R2_ACCESS_KEY_ID=jade-cf-r2-access-key:latest"
+            "CF_R2_SECRET_ACCESS_KEY=jade-cf-r2-secret-key:latest"
+            "CF_STREAM_API_TOKEN=jade-cf-stream-token:latest"
+            "CF_STREAM_WEBHOOK_SECRET=jade-cf-stream-wh-secret:latest"
+            "RESEND_API_KEY=jade-resend-api-key:latest"
+            "INTERNAL_MAINTENANCE_TOKEN=jade-internal-maintenance-token:latest"
+            "ADMIN_BOOTSTRAP_PASSWORD=jade-admin-bootstrap-password:latest"
+          )
+          for mapping in "${OPTIONAL_MAPPINGS[@]}"; do
+            secret_ref="${mapping#*=}"
+            secret_name="${secret_ref%%:*}"
+            if gcloud secrets describe "${secret_name}" --project "${GCP_PROJECT_ID}" >/dev/null 2>&1; then
+              SECRETS+=("${mapping}")
+            fi
+          done
+          {
+            echo "backend_secrets<<EOF"
+            printf '%s\n' "${SECRETS[@]}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
       - id: deploy-backend
         name: Deploy backend to Cloud Run
         uses: google-github-actions/deploy-cloudrun@251330ba9a8a34bfbc1622895f42e1d53fd14522 # v2
@@ -190,12 +223,7 @@ jobs:
             --min-instances=0
             --max-instances=3
             --cpu-throttling
-          secrets: |
-            DATABASE_PASSWORD=${{ env.DB_PASSWORD_SECRET }}:latest
-            ADMIN_SESSION_SECRET=jade-admin-session-secret:latest
-            AIRWALLEX_CLIENT_ID=jade-airwallex-client-id:latest
-            AIRWALLEX_API_KEY=jade-airwallex-api-key:latest
-            AIRWALLEX_WEBHOOK_SECRET=jade-airwallex-webhook-secret:latest
+          secrets: ${{ steps.optional-secrets.outputs.backend_secrets }}
           env_vars: |
             DATABASE_URL=jdbc:postgresql:///jade_store?cloudSqlInstance=${{ env.CLOUD_SQL_CONNECTION_NAME }}&socketFactory=com.google.cloud.sql.postgres.SocketFactory
             DATABASE_USER=jade_user
@@ -205,8 +233,14 @@ jobs:
             AIRWALLEX_SANDBOX_MODE=${{ vars.AIRWALLEX_SANDBOX_MODE || 'true' }}
             AIRWALLEX_API_BASE_URL=${{ vars.AIRWALLEX_API_BASE_URL || 'https://api-demo.airwallex.com' }}
             AIRWALLEX_CHECKOUT_BASE_URL=${{ vars.AIRWALLEX_CHECKOUT_BASE_URL || 'https://checkout-demo.airwallex.com' }}
+            CF_ACCOUNT_ID=${{ vars.CF_ACCOUNT_ID || '' }}
+            CF_R2_BUCKET=${{ vars.CF_R2_BUCKET || '' }}
             CF_R2_PUBLIC_BASE_URL=${{ vars.CF_R2_PUBLIC_BASE_URL || 'https://media.yuexiatelier.com' }}
             CF_STREAM_SUBDOMAIN=${{ vars.CF_STREAM_SUBDOMAIN || 'https://customer-demo.cloudflarestream.com' }}
+            EMAIL_PROVIDER=${{ vars.EMAIL_PROVIDER || 'resend' }}
+            EMAIL_FROM=${{ vars.EMAIL_FROM || 'YUEXI ATELIER <concierge@yuexiatelier.com>' }}
+            EMAIL_REPLY_TO=${{ vars.EMAIL_REPLY_TO || 'concierge@yuexiatelier.com' }}
+            ADMIN_BOOTSTRAP_EMAIL=${{ vars.ADMIN_BOOTSTRAP_EMAIL || '' }}
 
       - name: Verify backend readiness probe
         env:
@@ -253,6 +287,7 @@ jobs:
             ADMIN_SESSION_SECRET=jade-admin-session-secret:latest
           env_vars: |
             BACKEND_API_URL=${{ steps.deploy-backend.outputs.url }}
+            ADMIN_ALLOWED_HOSTS=${{ vars.ADMIN_ALLOWED_HOSTS || '' }}
 
       - name: Verify frontend HTTP 200
         env:

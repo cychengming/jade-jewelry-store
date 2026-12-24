@@ -27,7 +27,7 @@ public class AirwallexWebhookController {
         this.orderPaymentService = orderPaymentService;
     }
 
-    @PostMapping("/airwallex")
+    @PostMapping({"/airwallex", "/payments/airwallex"})
     public WebhookProcessResult receiveAirwallexWebhook(
             @RequestBody String rawPayload,
             @RequestHeader(name = "x-signature", required = false) String signature,

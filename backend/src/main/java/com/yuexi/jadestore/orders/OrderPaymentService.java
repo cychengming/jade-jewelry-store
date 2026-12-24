@@ -2,12 +2,20 @@ package com.yuexi.jadestore.orders;
 
 import com.yuexi.jadestore.admin.AuditLogRepository;
 import com.yuexi.jadestore.checkout.PaymentGateway.VerifiedWebhookEvent;
+import com.yuexi.jadestore.config.AppProperties;
+import com.yuexi.jadestore.notifications.EmailOutboxService;
+import com.yuexi.jadestore.notifications.OrderEmailTemplateRenderer;
+import com.yuexi.jadestore.notifications.OrderEmailTemplateRenderer.OrderEmailItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,10 +30,22 @@ public class OrderPaymentService {
 
     private final JdbcClient jdbc;
     private final AuditLogRepository auditLogRepository;
+    private final EmailOutboxService emailOutboxService;
+    private final LookupTokenCipher lookupTokenCipher;
+    private final AppProperties appProperties;
 
-    public OrderPaymentService(JdbcClient jdbc, AuditLogRepository auditLogRepository) {
+    public OrderPaymentService(
+            JdbcClient jdbc,
+            AuditLogRepository auditLogRepository,
+            EmailOutboxService emailOutboxService,
+            LookupTokenCipher lookupTokenCipher,
+            AppProperties appProperties
+    ) {
         this.jdbc = jdbc;
         this.auditLogRepository = auditLogRepository;
+        this.emailOutboxService = emailOutboxService;
+        this.lookupTokenCipher = lookupTokenCipher;
+        this.appProperties = appProperties;
     }
 
     public record WebhookProcessResult(
@@ -58,7 +78,7 @@ public class OrderPaymentService {
 
         // 2. Locate order by provider_payment_id (PaymentIntent ID) with FOR UPDATE lock
         var orderOpt = jdbc.sql("""
-                SELECT id, order_number, status, total_cents
+                SELECT id, order_number, status, total_cents, customer_email, lookup_token_enc
                 FROM orders
                 WHERE provider_payment_id = :payId
                 FOR UPDATE
@@ -68,7 +88,9 @@ public class OrderPaymentService {
                         rs.getObject("id", UUID.class),
                         rs.getString("order_number"),
                         rs.getString("status"),
-                        rs.getLong("total_cents")
+                        rs.getLong("total_cents"),
+                        rs.getString("customer_email"),
+                        rs.getString("lookup_token_enc")
                 })
                 .optional();
 
@@ -81,6 +103,8 @@ public class OrderPaymentService {
         String orderNumber = (String) orderOpt.get()[1];
         String currentStatus = (String) orderOpt.get()[2];
         long totalCents = (long) orderOpt.get()[3];
+        String customerEmail = (String) orderOpt.get()[4];
+        String lookupTokenEnc = (String) orderOpt.get()[5];
 
         if ("payment_intent.succeeded".equals(event.eventType())) {
             if (!"PENDING_PAYMENT".equals(currentStatus)) {
@@ -164,6 +188,16 @@ public class OrderPaymentService {
                             + " (" + event.presentmentCurrency() + ", $" + (totalCents / 100.0) + " USD). Stock committed."
             );
 
+            enqueueOrderConfirmedEmail(
+                    orderId,
+                    orderNumber,
+                    totalCents,
+                    customerEmail,
+                    lookupTokenEnc,
+                    event.presentmentCurrency(),
+                    event.presentmentAmountMinor()
+            );
+
             return new WebhookProcessResult(false, event.eventType(), orderNumber, "PAID");
         }
 
@@ -191,9 +225,10 @@ public class OrderPaymentService {
         List<Object[]> expired = jdbc.sql("""
                 SELECT id, reservation_type, order_id, variant_id, quantity
                 FROM inventory_reservations
-                WHERE status = 'ACTIVE' AND expires_at <= NOW()
+                WHERE status = 'ACTIVE' AND expires_at <= :now
                 FOR UPDATE SKIP LOCKED
                 """)
+                .param("now", OffsetDateTime.now(ZoneOffset.UTC))
                 .query((rs, i) -> new Object[]{
                         rs.getObject("id", UUID.class),
                         rs.getString("reservation_type"),
@@ -203,6 +238,41 @@ public class OrderPaymentService {
                 })
                 .list();
 
+        return processExpiredReservations(expired);
+    }
+
+    /**
+     * Lazy hot-path lock expiry for specific variants right before checkout locking,
+     * ensuring 30-min locks release promptly even when Cloud Run scales to zero.
+     */
+    @Transactional
+    public int releaseExpiredReservationsForVariants(List<UUID> variantIds) {
+        if (variantIds == null || variantIds.isEmpty()) {
+            return 0;
+        }
+        List<UUID> sortedIds = variantIds.stream().distinct().sorted().toList();
+        List<Object[]> expired = jdbc.sql("""
+                SELECT id, reservation_type, order_id, variant_id, quantity
+                FROM inventory_reservations
+                WHERE status = 'ACTIVE' AND expires_at <= :now AND variant_id IN (:vids)
+                ORDER BY variant_id ASC, id ASC
+                FOR UPDATE
+                """)
+                .param("now", OffsetDateTime.now(ZoneOffset.UTC))
+                .param("vids", sortedIds)
+                .query((rs, i) -> new Object[]{
+                        rs.getObject("id", UUID.class),
+                        rs.getString("reservation_type"),
+                        rs.getObject("order_id", UUID.class),
+                        rs.getObject("variant_id", UUID.class),
+                        rs.getInt("quantity")
+                })
+                .list();
+
+        return processExpiredReservations(expired);
+    }
+
+    private int processExpiredReservations(List<Object[]> expired) {
         if (expired.isEmpty()) {
             return 0;
         }
@@ -256,6 +326,51 @@ public class OrderPaymentService {
 
         log.info("Released {} expired inventory reservation(s).", expired.size());
         return expired.size();
+    }
+
+    private void enqueueOrderConfirmedEmail(
+            UUID orderId,
+            String orderNumber,
+            long totalCentsUsd,
+            String customerEmail,
+            String lookupTokenEnc,
+            String presentmentCurrency,
+            Long presentmentAmountMinor
+    ) {
+        List<OrderEmailItem> items = jdbc.sql("""
+                SELECT sku, snapshot_title_en, snapshot_title_zh, variant_label_en, variant_label_zh,
+                       unit_price_cents, quantity
+                FROM order_items
+                WHERE order_id = :oid
+                ORDER BY id ASC
+                """)
+                .param("oid", orderId)
+                .query((rs, i) -> new OrderEmailItem(
+                        rs.getString("sku"),
+                        rs.getString("snapshot_title_en"),
+                        rs.getString("snapshot_title_zh"),
+                        rs.getString("variant_label_en"),
+                        rs.getString("variant_label_zh"),
+                        rs.getLong("unit_price_cents"),
+                        rs.getInt("quantity")
+                ))
+                .list();
+
+        String lookupUrl = lookupTokenCipher.decrypt(lookupTokenEnc)
+                .map(plainToken -> appProperties.payments().frontendBaseUrl()
+                        + "/orders/lookup?orderNumber=" + URLEncoder.encode(orderNumber, StandardCharsets.UTF_8)
+                        + "&token=" + URLEncoder.encode(plainToken, StandardCharsets.UTF_8))
+                .orElse("");
+
+        var rendered = OrderEmailTemplateRenderer.renderOrderConfirmed(
+                orderNumber,
+                totalCentsUsd,
+                presentmentCurrency,
+                presentmentAmountMinor,
+                lookupUrl,
+                items
+        );
+        emailOutboxService.enqueue("ORDER_CONFIRMED:" + orderId, "ORDER_CONFIRMED", customerEmail, rendered);
     }
 
     private void releaseOrderLocksAndCancel(UUID orderId, String orderNumber, String lockNextStatus, String auditSummary) {
