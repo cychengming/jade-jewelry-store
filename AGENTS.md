@@ -22,6 +22,11 @@
 - Always use strictly increasing `V<n>__description.sql` filenames in `backend/src/main/resources/db/migration/`.
 - Never modify an already-applied migration; create a new migration instead.
 
+## Spring Boot Startup & Wiring Guardrails (Post-Incident `v0.1.2`)
+- **Single-constructor `@ConfigurationProperties` records:** Never add overloaded convenience constructors to `@ConfigurationProperties` records (such as `AppProperties`) without `@ConstructorBinding`; use static factory methods (e.g., `AppProperties.of(...)`) instead. In `v0.1.2`, an extra 4-arg constructor on `AppProperties` caused Spring Boot 4 to fall back to no-arg instantiation and crash on Cloud Run (`NoSuchMethodException: AppProperties.<init>()`) while plain `new ...()` unit tests still passed.
+- **Multi-constructor Spring beans:** Any `@Service`, `@Component`, or `@RestController` with more than one constructor (e.g., adding a `Clock` constructor for tests) MUST annotate the Spring-managed constructor with `@Autowired`.
+- **Full context-boot test required:** Never rely solely on plain `new ...()` unit tests when adding or changing `@ConfigurationProperties`, Spring beans, or `application.yml`. Keep `JadeStoreApplicationContextTest` (`@SpringBootTest(webEnvironment = RANDOM_PORT)` verifying `/actuator/health/readiness`) passing in CI before merging.
+
 ## Commits, Pull Requests & CI/CD
 - **Pull Requests Required (never push directly to `main`):** For every change targeting `main`, always create a dedicated branch (`feat/...`, `fix/...`, `docs/...`, `ci/...`, `refactor/...`), push the branch, and open a Pull Request into `main` so **CI** (`backend-verify`, `frontend-verify`) and **CodeQL** run and pass green before merging.
 - **Conventional Commits (required for Release Please):** Format every git commit message and PR title as `<type>(<optional-scope>): <short imperative summary>`:
