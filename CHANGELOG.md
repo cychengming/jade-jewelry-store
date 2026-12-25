@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.2](https://github.com/cychengming/jade-jewelry-store/compare/v0.1.1...v0.1.2) (2026-12-25)
+
+
+### Features
+
+* **media:** integrate Cloudflare R2 SigV4 uploads, Stream direct uploads, webhooks, and HLS playback ([88cdf65](https://github.com/cychengming/jade-jewelry-store/commit/88cdf652c8c18b0a9786b4ca5b078dba28c6c7d8))
+* **media:** integrate Cloudflare R2 SigV4 uploads, Stream direct uploads, webhooks, and HLS playback ([a5993e9](https://github.com/cychengming/jade-jewelry-store/commit/a5993e921b109c205ea1ce72f281bffa91fb1570))
+* **ops:** add cloud-native email outbox, DB rate limiter, maintenance endpoint, and Airwallex compatibility ([0a10b37](https://github.com/cychengming/jade-jewelry-store/commit/0a10b37ac51c78102d451629ce5621d4c9f19769))
+* **ops:** add email outbox, DB rate limiter, Cloud Scheduler maintenance endpoint, and Airwallex timestamp fix ([cfb6414](https://github.com/cychengming/jade-jewelry-store/commit/cfb64147e362f5316a2d1212127e22501ea31e06))
+
 ## [0.1.1](https://github.com/cychengming/jade-jewelry-store/compare/v0.1.0...v0.1.1) (2026-12-23)
 
 
