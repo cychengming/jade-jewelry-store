@@ -20,7 +20,7 @@ class AirwallexPaymentGatewayTest {
     private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
     private final AirwallexPaymentGateway gateway = new AirwallexPaymentGateway(
-            new AppProperties(
+            AppProperties.of(
                     new AppProperties.Cors(List.of("http://localhost:3000")),
                     new AppProperties.Security("secret", false, 8, "a@b.com", "pw"),
                     AppProperties.Media.defaults("https://media.example.com", "https://stream.example.com"),

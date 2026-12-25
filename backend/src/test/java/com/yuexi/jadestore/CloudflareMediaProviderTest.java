@@ -18,7 +18,7 @@ class CloudflareMediaProviderTest {
 
     private CloudflareMediaProvider createProvider(AppProperties.Media mediaProps) {
         return new CloudflareMediaProvider(
-                new AppProperties(
+                AppProperties.of(
                         new AppProperties.Cors(List.of("http://localhost:3000")),
                         new AppProperties.Security("test-secret-1234567890", false, 8, "", ""),
                         mediaProps,
