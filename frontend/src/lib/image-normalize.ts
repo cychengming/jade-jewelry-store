@@ -1,5 +1,7 @@
 export interface NormalizedImageResult {
   dataUrl: string;
+  blob: Blob;
+  contentType: "image/jpeg";
   width: number;
   height: number;
   originalWidth: number;
@@ -15,6 +17,18 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 const MAX_RAW_BYTES = 15 * 1024 * 1024; // 15 MB raw input limit
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, base64] = dataUrl.split(",");
+  const mimeMatch = /data:([^;]+);/.exec(header || "");
+  const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+  const binary = atob(base64 || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
 
 /**
  * Normalizes any admin-uploaded image before saving / uploading to Cloudflare R2:
@@ -91,15 +105,20 @@ export async function normalizeUploadedImage(
     }
 
     const dataUrl = canvas.toDataURL("image/jpeg", quality);
-    const approxBytes = Math.round((dataUrl.length * 3) / 4);
+    const blob =
+      (await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), "image/jpeg", quality)
+      )) ?? dataUrlToBlob(dataUrl);
 
     return {
       dataUrl,
+      blob,
+      contentType: "image/jpeg",
       width: outW,
       height: outH,
       originalWidth: srcW,
       originalHeight: srcH,
-      sizeKb: Math.max(1, Math.round(approxBytes / 1024)),
+      sizeKb: Math.max(1, Math.round(blob.size / 1024)),
     };
   } finally {
     URL.revokeObjectURL(objectUrl);
