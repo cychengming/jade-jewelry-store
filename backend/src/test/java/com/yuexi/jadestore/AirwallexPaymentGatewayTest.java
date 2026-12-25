@@ -6,12 +6,18 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AirwallexPaymentGatewayTest {
+
+    private static final Instant FIXED_NOW = Instant.ofEpochMilli(1797910000000L);
+    private static final Clock FIXED_CLOCK = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
 
     private final AirwallexPaymentGateway gateway = new AirwallexPaymentGateway(
             new AppProperties(
@@ -30,7 +36,8 @@ class AirwallexPaymentGatewayTest {
                             "http://localhost:3000"
                     )
             ),
-            new ObjectMapper()
+            new ObjectMapper(),
+            FIXED_CLOCK
     );
 
     @Test
@@ -82,5 +89,42 @@ class AirwallexPaymentGatewayTest {
         var refund = gateway.issueRefund(session.providerPaymentId(), 485000, "Customer return");
         assertThat(refund.providerRefundId()).startsWith("ref_dev_");
         assertThat(refund.status()).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void parsesAirwallexTokenTimestampsWithVariousOffsets() {
+        Instant fallback = Instant.parse("2026-12-24T12:00:00Z");
+
+        assertThat(AirwallexPaymentGateway.parseAirwallexTimestamp("2026-12-24T17:00:00+0000", fallback))
+                .isEqualTo(Instant.parse("2026-12-24T17:00:00Z"));
+        assertThat(AirwallexPaymentGateway.parseAirwallexTimestamp("2026-12-24T17:00:00Z", fallback))
+                .isEqualTo(Instant.parse("2026-12-24T17:00:00Z"));
+        assertThat(AirwallexPaymentGateway.parseAirwallexTimestamp("2026-12-24T17:00:00+08:00", fallback))
+                .isEqualTo(Instant.parse("2026-12-24T09:00:00Z"));
+        assertThat(AirwallexPaymentGateway.parseAirwallexTimestamp("not-a-timestamp", fallback))
+                .isEqualTo(fallback);
+        assertThat(AirwallexPaymentGateway.parseAirwallexTimestamp(" ", fallback))
+                .isEqualTo(fallback);
+    }
+
+    @Test
+    void rejectsStaleOrInvalidWebhookTimestamp() {
+        String payload = "{\"id\":\"evt_stale\",\"name\":\"payment_intent.succeeded\",\"data\":{\"object\":{\"id\":\"int_1\"}}}";
+
+        String staleTs = String.valueOf(FIXED_NOW.minusSeconds(301).toEpochMilli());
+        String staleSig = gateway.signPayload(staleTs, payload);
+        assertThatThrownBy(() -> gateway.verifyAndParseWebhook(payload, staleSig, staleTs))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("replay window");
+
+        String futureTs = String.valueOf(FIXED_NOW.plusSeconds(301).toEpochMilli());
+        String futureSig = gateway.signPayload(futureTs, payload);
+        assertThatThrownBy(() -> gateway.verifyAndParseWebhook(payload, futureSig, futureTs))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("replay window");
+
+        assertThatThrownBy(() -> gateway.verifyAndParseWebhook(payload, "deadbeef", "not-numeric"))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("timestamp");
     }
 }

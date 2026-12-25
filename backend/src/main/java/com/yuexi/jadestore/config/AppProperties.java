@@ -9,8 +9,14 @@ public record AppProperties(
         Cors cors,
         Security security,
         Media media,
-        Payments payments
+        Payments payments,
+        Notifications notifications,
+        Internal internal
 ) {
+    public AppProperties(Cors cors, Security security, Media media, Payments payments) {
+        this(cors, security, media, payments, Notifications.defaults(), Internal.defaults());
+    }
+
     public record Cors(List<String> allowedOrigins) {}
 
     public record Security(
@@ -51,6 +57,32 @@ public record AppProperties(
         public static Payments defaults(String provider) {
             return new Payments(provider, true, "https://api-demo.airwallex.com", "https://checkout-demo.airwallex.com",
                     "", "", "whsec_test", 30, "http://localhost:3000");
+        }
+    }
+
+    public record Notifications(
+            String provider,
+            boolean enabled,
+            String resendApiKey,
+            String resendApiBaseUrl,
+            String fromAddress,
+            String replyTo
+    ) {
+        public static Notifications defaults() {
+            return new Notifications(
+                    "resend",
+                    true,
+                    "",
+                    "https://api.resend.com",
+                    "YUEXI ATELIER <concierge@yuexiatelier.com>",
+                    "concierge@yuexiatelier.com"
+            );
+        }
+    }
+
+    public record Internal(String maintenanceToken) {
+        public static Internal defaults() {
+            return new Internal("");
         }
     }
 }

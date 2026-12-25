@@ -6,6 +6,8 @@ import com.yuexi.jadestore.checkout.AirwallexPaymentGateway;
 import com.yuexi.jadestore.checkout.PaymentGateway;
 import com.yuexi.jadestore.config.AppProperties;
 import com.yuexi.jadestore.config.TextSanitizer;
+import com.yuexi.jadestore.notifications.EmailOutboxService;
+import com.yuexi.jadestore.notifications.OrderEmailTemplateRenderer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
@@ -35,7 +37,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.Year;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -141,6 +146,8 @@ public class OrderController {
     private final AirwallexPaymentGateway airwallexGateway;
     private final OrderPaymentService orderPaymentService;
     private final AppProperties appProperties;
+    private final LookupTokenCipher lookupTokenCipher;
+    private final EmailOutboxService emailOutboxService;
 
     public OrderController(
             JdbcClient jdbc,
@@ -149,7 +156,9 @@ public class OrderController {
             PaymentGateway paymentGateway,
             AirwallexPaymentGateway airwallexGateway,
             OrderPaymentService orderPaymentService,
-            AppProperties appProperties
+            AppProperties appProperties,
+            LookupTokenCipher lookupTokenCipher,
+            EmailOutboxService emailOutboxService
     ) {
         this.jdbc = jdbc;
         this.auditLogRepository = auditLogRepository;
@@ -158,6 +167,8 @@ public class OrderController {
         this.airwallexGateway = airwallexGateway;
         this.orderPaymentService = orderPaymentService;
         this.appProperties = appProperties;
+        this.lookupTokenCipher = lookupTokenCipher;
+        this.emailOutboxService = emailOutboxService;
     }
 
     /**
@@ -170,6 +181,17 @@ public class OrderController {
     @PostMapping("/api/v1/checkout/sessions")
     @Transactional
     public CheckoutSessionResponse createCheckoutSession(@Valid @RequestBody CheckoutRequest req) throws Exception {
+        List<UUID> sortedVariantIds = req.items().stream()
+                .map(CheckoutItemInput::variantId)
+                .distinct()
+                .sorted()
+                .toList();
+        orderPaymentService.releaseExpiredReservationsForVariants(sortedVariantIds);
+
+        List<CheckoutItemInput> orderedItems = req.items().stream()
+                .sorted(Comparator.comparing(CheckoutItemInput::variantId))
+                .toList();
+
         long subtotalCents = 0L;
         record ResolvedLine(
                 UUID variantId, UUID productId, String sku, String titleEn, String titleZh,
@@ -177,7 +199,7 @@ public class OrderController {
         ) {}
         List<ResolvedLine> lines = new ArrayList<>();
 
-        for (CheckoutItemInput item : req.items()) {
+        for (CheckoutItemInput item : orderedItems) {
             var row = jdbc.sql("""
                     SELECT v.id AS vid, v.product_id AS pid, v.sku, v.label_en, v.label_zh,
                            v.price_cents_usd, v.stock_qty, v.reserved_qty,
@@ -233,11 +255,12 @@ public class OrderController {
         long totalCents = subtotalCents + shippingCents;
 
         UUID orderId = UUID.randomUUID();
-        String orderNumber = "YX-2026-" + (1050 + RANDOM.nextInt(8900));
+        String orderNumber = "YX-" + Year.now(ZoneOffset.UTC).getValue() + "-" + (100000 + RANDOM.nextInt(900000));
         byte[] rawToken = new byte[12];
         RANDOM.nextBytes(rawToken);
         String plainToken = "tok_" + HexFormat.of().formatHex(rawToken);
         String tokenHash = sha256Hex(plainToken);
+        String tokenEnc = lookupTokenCipher.encrypt(plainToken);
 
         String frontendBase = appProperties.payments().frontendBaseUrl();
         String returnUrl = frontendBase + "/orders/lookup?orderNumber="
@@ -260,12 +283,12 @@ public class OrderController {
 
         jdbc.sql("""
                 INSERT INTO orders (
-                    id, order_number, lookup_token_hash, customer_email, status, incoterms,
+                    id, order_number, lookup_token_hash, lookup_token_enc, customer_email, status, incoterms,
                     subtotal_cents, shipping_cents, total_cents, refunded_cents,
                     payment_provider, provider_checkout_id, provider_payment_id,
                     payment_method_type, shipping_zone_code, shipping_address_json
                 ) VALUES (
-                    :id, :orderNum, :tokenHash, :email, 'PENDING_PAYMENT', 'DAP',
+                    :id, :orderNum, :tokenHash, :tokenEnc, :email, 'PENDING_PAYMENT', 'DAP',
                     :sub, :ship, :tot, 0,
                     :provider, :chkId, :payId,
                     :method, :zone, CAST(:addr AS jsonb)
@@ -274,6 +297,7 @@ public class OrderController {
                 .param("id", orderId)
                 .param("orderNum", orderNumber)
                 .param("tokenHash", tokenHash)
+                .param("tokenEnc", tokenEnc)
                 .param("email", req.customerEmail().trim().toLowerCase())
                 .param("sub", subtotalCents)
                 .param("ship", shippingCents)
@@ -511,6 +535,16 @@ public class OrderController {
                 existing.orderNumber(),
                 "Shipped via " + carrier + " (" + tracking + ") — saved to PostgreSQL."
         );
+
+        String lookupUrl = buildEncryptedLookupUrl(id, existing.orderNumber());
+        var email = OrderEmailTemplateRenderer.renderOrderShipped(
+                existing.orderNumber(),
+                carrier,
+                tracking,
+                lookupUrl
+        );
+        emailOutboxService.enqueue("ORDER_SHIPPED:" + id + ":" + tracking, "ORDER_SHIPPED", existing.customerEmail(), email);
+
         return loadOrder(id, null);
     }
 
@@ -528,10 +562,11 @@ public class OrderController {
             throw new IllegalStateException("Order is already fully refunded.");
         }
 
+        String cleanReason = TextSanitizer.sanitizeSingleLine(req.reason());
         var gatewayRefund = paymentGateway.issueRefund(
                 existing.providerPaymentId(),
                 amount,
-                TextSanitizer.sanitizeSingleLine(req.reason())
+                cleanReason
         );
 
         jdbc.sql("""
@@ -563,10 +598,38 @@ public class OrderController {
                 "ORDER",
                 existing.orderNumber(),
                 "Airwallex refund " + gatewayRefund.providerRefundId() + " ($" + (amount / 100.0)
-                        + ", " + TextSanitizer.sanitizeSingleLine(req.reason()) + ")."
+                        + ", " + cleanReason + ")."
                         + (req.restockItems() ? " Restocked returned items." : "")
         );
+
+        String lookupUrl = buildEncryptedLookupUrl(id, existing.orderNumber());
+        var email = OrderEmailTemplateRenderer.renderOrderRefunded(
+                existing.orderNumber(),
+                amount,
+                cleanReason,
+                lookupUrl
+        );
+        emailOutboxService.enqueue(
+                "ORDER_REFUNDED:" + id + ":" + gatewayRefund.providerRefundId(),
+                "ORDER_REFUNDED",
+                existing.customerEmail(),
+                email
+        );
+
         return loadOrder(id, null);
+    }
+
+    private String buildEncryptedLookupUrl(UUID orderId, String orderNumber) {
+        String encrypted = jdbc.sql("SELECT lookup_token_enc FROM orders WHERE id = :id")
+                .param("id", orderId)
+                .query(String.class)
+                .optional()
+                .orElse(null);
+        return lookupTokenCipher.decrypt(encrypted)
+                .map(plainToken -> appProperties.payments().frontendBaseUrl()
+                        + "/orders/lookup?orderNumber=" + URLEncoder.encode(orderNumber, StandardCharsets.UTF_8)
+                        + "&token=" + URLEncoder.encode(plainToken, StandardCharsets.UTF_8))
+                .orElse("");
     }
 
     private OrderDto loadOrder(UUID id, String plainTokenIfKnown) {

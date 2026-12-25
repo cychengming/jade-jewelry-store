@@ -3,6 +3,7 @@ package com.yuexi.jadestore.checkout;
 import com.yuexi.jadestore.config.AppProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -16,7 +17,13 @@ import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
@@ -36,21 +43,35 @@ import java.util.concurrent.atomic.AtomicReference;
 public class AirwallexPaymentGateway implements PaymentGateway {
 
     private static final Logger log = LoggerFactory.getLogger(AirwallexPaymentGateway.class);
+    private static final long WEBHOOK_REPLAY_WINDOW_SECONDS = 300L;
+    private static final DateTimeFormatter AIRWALLEX_TIMESTAMP_FORMATTER = new DateTimeFormatterBuilder()
+            .append(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+            .optionalStart().appendPattern("XXX").optionalEnd()
+            .optionalStart().appendPattern("XX").optionalEnd()
+            .optionalStart().appendPattern("X").optionalEnd()
+            .toFormatter();
 
     private final AppProperties.Payments config;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
     private final AtomicReference<CachedToken> cachedToken = new AtomicReference<>();
 
     private record CachedToken(String token, Instant expiresAt) {
-        boolean isValid() {
-            return token != null && expiresAt != null && Instant.now().isBefore(expiresAt.minusSeconds(60));
+        boolean isValid(Clock clock) {
+            return token != null && expiresAt != null && clock.instant().isBefore(expiresAt.minusSeconds(60));
         }
     }
 
+    @Autowired
     public AirwallexPaymentGateway(AppProperties appProperties, ObjectMapper objectMapper) {
+        this(appProperties, objectMapper, Clock.systemUTC());
+    }
+
+    public AirwallexPaymentGateway(AppProperties appProperties, ObjectMapper objectMapper, Clock clock) {
         this.config = appProperties.payments();
         this.objectMapper = objectMapper;
+        this.clock = clock;
         this.restClient = RestClient.builder()
                 .baseUrl(config.apiBaseUrl())
                 .build();
@@ -180,7 +201,21 @@ public class AirwallexPaymentGateway implements PaymentGateway {
             throw new SecurityException("Missing x-signature or x-timestamp header.");
         }
 
-        String expectedSig = signPayload(timestampHeader.trim(), rawPayload);
+        String trimmedTimestamp = timestampHeader.trim();
+        Instant webhookInstant;
+        try {
+            long rawEpoch = Long.parseLong(trimmedTimestamp);
+            webhookInstant = rawEpoch >= 1_000_000_000_000L
+                    ? Instant.ofEpochMilli(rawEpoch)
+                    : Instant.ofEpochSecond(rawEpoch);
+        } catch (NumberFormatException ex) {
+            throw new SecurityException("Invalid Airwallex webhook timestamp header.");
+        }
+        if (Math.abs(Duration.between(webhookInstant, clock.instant()).toSeconds()) > WEBHOOK_REPLAY_WINDOW_SECONDS) {
+            throw new SecurityException("Airwallex webhook timestamp is outside the allowed 5-minute replay window.");
+        }
+
+        String expectedSig = signPayload(trimmedTimestamp, rawPayload);
         byte[] expectedBytes = expectedSig.getBytes(StandardCharsets.UTF_8);
         byte[] actualBytes = signatureHeader.trim().toLowerCase().getBytes(StandardCharsets.UTF_8);
         if (!MessageDigest.isEqual(expectedBytes, actualBytes)) {
@@ -238,9 +273,25 @@ public class AirwallexPaymentGateway implements PaymentGateway {
         }
     }
 
+    public static Instant parseAirwallexTimestamp(String raw, Instant fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String trimmed = raw.trim();
+        try {
+            return OffsetDateTime.parse(trimmed, AIRWALLEX_TIMESTAMP_FORMATTER).toInstant();
+        } catch (DateTimeParseException ignored) {
+            try {
+                return Instant.parse(trimmed);
+            } catch (DateTimeParseException ignoredAgain) {
+                return fallback;
+            }
+        }
+    }
+
     private String getBearerToken() {
         CachedToken existing = cachedToken.get();
-        if (existing != null && existing.isValid()) {
+        if (existing != null && existing.isValid(clock)) {
             return existing.token();
         }
         String responseBody = restClient.post()
@@ -258,9 +309,7 @@ public class AirwallexPaymentGateway implements PaymentGateway {
         if (token.isBlank()) {
             throw new IllegalStateException("Airwallex authentication failed to return a bearer token.");
         }
-        Instant expiresAt = expiresAtStr.isBlank()
-                ? Instant.now().plusSeconds(1500)
-                : Instant.parse(expiresAtStr);
+        Instant expiresAt = parseAirwallexTimestamp(expiresAtStr, clock.instant().plusSeconds(1500));
         cachedToken.set(new CachedToken(token, expiresAt));
         return token;
     }
