@@ -133,6 +133,7 @@ In **GitHub → `cychengming/jade-jewelry-store` → Settings → Secrets and va
 |---|---|
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Same WIF provider resource path from your other repo |
 | `GCP_DEPLOY_SERVICE_ACCOUNT` | Same `$DEPLOY_SA` email |
+| `RELEASE_PLEASE_TOKEN` | Fine-grained GitHub PAT scoped to `jade-jewelry-store` with **Contents: Read and write** and **Pull requests: Read and write** (so Release Please PRs automatically trigger `CI` / `verify` and `CodeQL` under `main` branch protection) |
 
 ### Repository Variables
 | Name | Value |
