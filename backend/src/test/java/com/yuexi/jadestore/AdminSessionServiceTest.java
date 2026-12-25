@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AdminSessionServiceTest {
 
     private AdminSessionService createService() {
-        AppProperties props = new AppProperties(
+        AppProperties props = AppProperties.of(
                 new AppProperties.Cors(List.of("http://localhost:3000")),
                 new AppProperties.Security(
                         "unit-test-hmac-sha256-secret-32-bytes!",

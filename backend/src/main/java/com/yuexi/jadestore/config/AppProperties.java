@@ -13,8 +13,8 @@ public record AppProperties(
         Notifications notifications,
         Internal internal
 ) {
-    public AppProperties(Cors cors, Security security, Media media, Payments payments) {
-        this(cors, security, media, payments, Notifications.defaults(), Internal.defaults());
+    public static AppProperties of(Cors cors, Security security, Media media, Payments payments) {
+        return new AppProperties(cors, security, media, payments, Notifications.defaults(), Internal.defaults());
     }
 
     public record Cors(List<String> allowedOrigins) {}
