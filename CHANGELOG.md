@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/cychengming/jade-jewelry-store/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **backend:** remove extra AppProperties constructor breaking Spring Boot startup ([d5e3edf](https://github.com/cychengming/jade-jewelry-store/commit/d5e3edf4e34f7b66bfeb4aa26bf8001d7b916062))
+* **backend:** remove extra AppProperties constructor breaking Spring Boot startup ([5e551b2](https://github.com/cychengming/jade-jewelry-store/commit/5e551b2458ac20795a918ff09b8efe78ebd1de79))
+
 ## [0.1.2](https://github.com/cychengming/jade-jewelry-store/compare/v0.1.1...v0.1.2) (2026-12-25)
 
 
